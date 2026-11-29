@@ -289,27 +289,27 @@ def _call_llm(messages: list) -> dict | None:
 # Tool wrappers (call the dashboard's own REST endpoints)
 # ---------------------------------------------------------------------------
 
-def _get_stats_tool() -> dict:
+async def _get_stats_tool() -> dict:
     """Tool: get_stats – returns engine statistics."""
     try:
-        return _srv().get_ai_stats()
+        return await _srv().get_ai_stats()
     except Exception as e:
         return {"error": f"get_stats failed: {e}"}
 
 
-def _get_events_tool(limit: int = 50) -> dict:
+async def _get_events_tool(limit: int = 50) -> list[dict]:
     """Tool: get_events – returns recent security events (limit ≤ 50)."""
     limit = min(max(limit, 1), 50)
     try:
-        return _srv().get_ai_events(limit=limit)
+        return await _srv().get_ai_events(limit=limit)
     except Exception as e:
         return {"error": f"get_events failed: {e}"}
 
 
-def _get_blocked_tool() -> dict:
+async def _get_blocked_tool() -> list[dict]:
     """Tool: get_blocked – returns blocked domains/IPs."""
     try:
-        return _srv().get_ai_blocked()
+        return await _srv().get_ai_blocked()
     except Exception as e:
         return {"error": f"get_blocked failed: {e}"}
 
@@ -343,7 +343,7 @@ def _suggest_block_rule_tool(kind: str, value: str, reason: str) -> dict:
 # AI analyst agent logic
 # ---------------------------------------------------------------------------
 
-def run_analyst_step(
+async def run_analyst_step(
     question: str,
     tools: dict,
     step: int = 0,
@@ -356,9 +356,9 @@ def run_analyst_step(
     import json
 
     # Fetch current state
-    stats_tool = _get_stats_tool()
-    events_tool = _get_events_tool(limit=50)
-    blocked_tool = _get_blocked_tool()
+    stats_tool = await _get_stats_tool()
+    events_tool = await _get_events_tool(limit=50)
+    blocked_tool = await _get_blocked_tool()
 
     # If any tool returned an error, fall back
     if any(tool.get("error") for tool in [stats_tool, events_tool, blocked_tool]):
@@ -408,7 +408,7 @@ async def ai_ask(question: str):
         question = question.strip()[:2000]
 
         # Run the analyst (hard cap of 5 steps)
-        result = run_analyst_step(question, {}, step=0, max_steps=5)
+        result = await run_analyst_step(question, {}, step=0, max_steps=5)
 
         return {"answer": result.get("answer", ""), "suggestions": result.get("suggestions", [])}
     except Exception as e:
