@@ -25,6 +25,8 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
 
+from ai_agent import router as ai_router
+
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
 INDEX_HTML_PATH = STATIC_DIR / "index.html"
@@ -411,6 +413,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Packet Analyzer Dashboard", lifespan=lifespan)
+app.include_router(ai_router)
 
 # Serve frontend static files
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
