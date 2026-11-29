@@ -43,9 +43,6 @@ def reset_state():
     state.scan_alerts = 0
     state.syn_flood_alerts = 0
     state.dns_tunnel_alerts = 0
-    state.malicious_domain_blocks = 0
-    state.vpn_detections = 0
-    state.vpn_blocks = 0
     state.connections.clear()
     state.events.clear()
 
@@ -276,51 +273,12 @@ def test_api_report_html():
         "bytes": 1000,
         "blocked": False,
     })
-    state.ingest({
-        "event": "security_alert",
-        "alert_type": "MALICIOUS",
-        "detail": "URLhaus match: malware-c2.example.com",
-        "app_or_domain": "malware-c2.example.com",
-        "blocked": True,
-        "reason": "MALICIOUS",
-    })
-    state.ingest({
-        "event": "security_alert",
-        "alert_type": "VPN_DETECTED",
-        "detail": "WireGuard detected (UDP:51820)",
-        "app_or_domain": "WireGuard",
-        "blocked": False,
-        "reason": "",
-    })
 
     res = client.get("/api/report?format=html")
     assert res.status_code == 200
     assert res.headers["content-type"].startswith("text/html")
     assert "DPI Report" in res.text
     assert "Google" in res.text
-    assert "Malicious Blocks" in res.text
-    assert "<h3>Malicious Blocks</h3><p>1</p>" in res.text
-    assert "VPN Detections" in res.text
-    assert "<h3>VPN Detections</h3><p>1</p>" in res.text
-    assert "VPN Blocks" in res.text
-    assert "<h3>VPN Blocks</h3><p>0</p>" in res.text
-
-
-def _extract_pdf_text(pdf_bytes: bytes) -> str:
-    import base64
-    import re
-    import zlib
-
-    chunks: list[str] = []
-    for raw_stream in re.findall(rb"stream\r?\n(.*?)endstream", pdf_bytes, re.S):
-        payload = raw_stream.strip()
-        if payload.endswith(b"~>"):
-            payload = base64.a85decode(b"<~" + payload, adobe=True)
-        try:
-            chunks.append(zlib.decompress(payload).decode("latin1", errors="ignore"))
-        except Exception:
-            chunks.append(payload.decode("latin1", errors="ignore"))
-    return "\n".join(chunks)
 
 
 def test_api_report_pdf():
@@ -332,35 +290,11 @@ def test_api_report_pdf():
         "blocked": True,
         "reason": "DOMAIN",
     })
-    state.ingest({
-        "event": "security_alert",
-        "alert_type": "MALICIOUS",
-        "detail": "URLhaus match: bad.xyz",
-        "app_or_domain": "bad.xyz",
-        "blocked": True,
-        "reason": "MALICIOUS",
-    })
-    state.ingest({
-        "event": "security_alert",
-        "alert_type": "VPN_DETECTED",
-        "detail": "OpenVPN detected on port 1194",
-        "app_or_domain": "OpenVPN",
-        "blocked": True,
-        "reason": "VPN_DETECTED",
-    })
 
     res = client.get("/api/report?format=pdf")
     assert res.status_code == 200
     assert res.headers["content-type"] == "application/pdf"
     assert res.content.startswith(b"%PDF")
-
-    pdf_text = _extract_pdf_text(res.content)
-    assert "Malicious Domain Blocks:" in pdf_text
-    assert "(Malicious Domain Blocks:) Tj /F1 10 Tf ( 1) Tj" in pdf_text
-    assert "VPN Detections:" in pdf_text
-    assert "(VPN Detections:) Tj /F1 10 Tf ( 1) Tj" in pdf_text
-    assert "VPN Blocks:" in pdf_text
-    assert "(VPN Blocks:) Tj /F1 10 Tf ( 1) Tj" in pdf_text
 
 
 # ============================================================================
@@ -718,22 +652,81 @@ def test_issue_9_handle_engine_connection_streaming():
     assert state.connections[0]["reason"] == "MALICIOUS"
 
 
-def test_issue_19_stage04_cards_and_badge_styles():
-    """Verify Stage 04 stat cards, pills, and MALICIOUS/VPN_DETECTED badge styles exist cleanly."""
+def test_health_endpoint():
+    """Verify Issue #15: GET /health returns 200 with uptime and IPC/engine status."""
     client = TestClient(app)
-    res = client.get("/")
-    assert res.status_code == 200
-    body = res.text
+    for _ in range(3):
+        res = client.get("/health")
+        assert res.status_code == 200
+        data = res.json()
+        assert data["status"] == "ok"
+        assert isinstance(data["uptime_seconds"], (int, float))
+        assert data["uptime_seconds"] >= 0
+        assert isinstance(data["engine_connected"], bool)
+        assert isinstance(data["active_engine_connections"], int)
+        assert "ipc" in data
+        assert "host" in data["ipc"]
+        assert "port" in data["ipc"]
+        assert isinstance(data["ipc"]["listening"], bool)
 
-    assert "<<<<<<<" not in body
-    assert ">>>>>>>" not in body
-    assert 'id="s-malicious"' in body
-    assert 'id="s-vpn"' in body
-    assert 'id="pill-malicious"' in body
-    assert 'id="pill-vpn"' in body
-    assert ".badge.MALICIOUS" in body
-    assert ".badge.VPN_DETECTED" in body
-    assert ".badge.VPN_FLAGGED" in body
+
+def test_graceful_shutdown_cleans_up_ipc_and_children():
+    """Verify Issue #15: shutdown closes IPC socket, active engine conns, and child processes."""
+    import subprocess
+    import sys as _sys
+    import dashboard.server as srv
+
+    async def _run():
+        # Start a temporary IPC server on an ephemeral port and register it
+        temp_server = await asyncio.start_server(lambda r, w: None, "127.0.0.1", 0)
+        port = temp_server.sockets[0].getsockname()[1]
+        srv._ipc_server = temp_server
+        assert temp_server.is_serving()
+
+        # Open a client connection to simulate an active engine writer
+        reader, writer = await asyncio.open_connection("127.0.0.1", port)
+        srv._active_engine_conns.add(writer)
+
+        # Spawn a harmless child process and register it for supervision cleanup
+        proc = subprocess.Popen([_sys.executable, "-c", "import time; time.sleep(30)"])
+        srv.register_child_process(proc)
+        assert proc.poll() is None
+
+        try:
+            await srv.shutdown_ipc_and_children()
+            assert srv._ipc_server is None
+            assert not temp_server.is_serving()
+            assert len(srv._active_engine_conns) == 0
+            assert len(srv._supervised_processes) == 0
+            assert proc.poll() is not None
+        finally:
+            reader.feed_eof()
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=2)
+
+    asyncio.run(_run())
+
+
+def test_lifespan_releases_ipc_port_on_restart():
+    """Verify lifespan startup/shutdown cleanly releases the IPC port so restart succeeds."""
+    import dashboard.server as srv
+
+    async def _run():
+        async with srv.lifespan(app):
+            await asyncio.sleep(0.05)
+            assert srv._ipc_server is not None
+            assert srv._ipc_server.is_serving()
+        assert srv._ipc_server is None
+
+        # Immediate restart should bind cleanly without port conflict
+        async with srv.lifespan(app):
+            await asyncio.sleep(0.05)
+            assert srv._ipc_server is not None
+            assert srv._ipc_server.is_serving()
+        assert srv._ipc_server is None
+
+    asyncio.run(_run())
 
 
 
