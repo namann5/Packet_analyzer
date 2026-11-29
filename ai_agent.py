@@ -90,7 +90,7 @@ def fallback_analyst(events: List[dict], stats: dict) -> dict:
     most_severe = None
     for sev in severity_order:
         for ev in events:
-            if ev.get("alert_type", "").upper() == sev:
+            if str(ev.get("alert_type") or ev.get("type") or "").upper() == sev:
                 most_severe = ev
                 break
         if most_severe:
@@ -101,7 +101,10 @@ def fallback_analyst(events: List[dict], stats: dict) -> dict:
 
     # Build simple suggestions
     suggestions: List[dict] = []
-    if most_severe.get("alert_type", "").upper() == "PORT_SCAN":
+    alert_type = str(
+        most_severe.get("alert_type") or most_severe.get("type") or "unknown"
+    ).upper()
+    if alert_type == "PORT_SCAN":
         suggestions.append(
             {
                 "kind": "ip",
@@ -109,7 +112,7 @@ def fallback_analyst(events: List[dict], stats: dict) -> dict:
                 "reason": f"Port scan detected from {most_severe['src_ip']}",
             }
         )
-    elif most_severe.get("alert_type", "").upper() == "SYN_FLOOD":
+    elif alert_type == "SYN_FLOOD":
         suggestions.append(
             {
                 "kind": "ip",
@@ -117,7 +120,7 @@ def fallback_analyst(events: List[dict], stats: dict) -> dict:
                 "reason": f"SYN flood from {most_severe['src_ip']}",
             }
         )
-    elif most_severe.get("alert_type", "").upper() == "DNS_TUNNEL":
+    elif alert_type == "DNS_TUNNEL":
         suggestions.append(
             {
                 "kind": "domain",
@@ -130,7 +133,7 @@ def fallback_analyst(events: List[dict], stats: dict) -> dict:
             {
                 "kind": "ip",
                 "value": most_severe.get("src_ip", "unknown"),
-                "reason": f"Security alert: {most_severe.get('alert_type', 'unknown')}",
+                "reason": f"Security alert: {alert_type}",
             }
         )
 
@@ -361,7 +364,10 @@ async def run_analyst_step(
     blocked_tool = await _get_blocked_tool()
 
     # If any tool returned an error, fall back
-    if any(tool.get("error") for tool in [stats_tool, events_tool, blocked_tool]):
+    if any(
+        isinstance(tool, dict) and tool.get("error")
+        for tool in [stats_tool, events_tool, blocked_tool]
+    ):
         events = []
         stats = {}
         return fallback_analyst(events, stats)
