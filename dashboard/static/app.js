@@ -382,7 +382,7 @@ function renderConnections() {
   const rowsHtml = filtered.slice(0, 50).map(c => {
     const ft = c.five_tuple || {};
     const tsStr = c.ts ? new Date(c.ts * 1000).toLocaleTimeString("en-GB") : nowTs();
-    const proto = ft.proto || "TCP";
+    const proto = ft.proto || "UNKNOWN";
     const src = `${ft.src_ip || "-"}:${ft.src_port || "-"}`;
     const dst = `${ft.dst_ip || "-"}:${ft.dst_port || "-"}`;
     const app = c.app || "Unknown";
