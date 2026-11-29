@@ -23,7 +23,10 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import JSONResponse
 
-from dashboard.server import state, engine, get_ai_stats, get_ai_events, get_ai_blocked, get_ai_summary
+def _srv():
+    import dashboard.server as srv
+    return srv
+
 
 router = APIRouter(prefix="/api/ai", tags=["ai_analyst"])
 
@@ -289,7 +292,7 @@ def _call_llm(messages: list) -> dict | None:
 def _get_stats_tool() -> dict:
     """Tool: get_stats – returns engine statistics."""
     try:
-        return get_ai_stats()
+        return _srv().get_ai_stats()
     except Exception as e:
         return {"error": f"get_stats failed: {e}"}
 
@@ -298,7 +301,7 @@ def _get_events_tool(limit: int = 50) -> dict:
     """Tool: get_events – returns recent security events (limit ≤ 50)."""
     limit = min(max(limit, 1), 50)
     try:
-        return get_ai_events(limit=limit)
+        return _srv().get_ai_events(limit=limit)
     except Exception as e:
         return {"error": f"get_events failed: {e}"}
 
@@ -306,7 +309,7 @@ def _get_events_tool(limit: int = 50) -> dict:
 def _get_blocked_tool() -> dict:
     """Tool: get_blocked – returns blocked domains/IPs."""
     try:
-        return get_ai_blocked()
+        return _srv().get_ai_blocked()
     except Exception as e:
         return {"error": f"get_blocked failed: {e}"}
 
@@ -416,16 +419,16 @@ async def ai_ask(question: str):
 async def ai_summary() -> dict:
     """GET /api/ai/summary – get a summary of current engine state + events."""
     try:
-        engine_stats = state.engine.get_stats() if state.engine else None
-        events = state.engine.get_events(limit=10) if state.engine else []
-        blocked = state.engine.get_blocked() if state.engine else []
+        srv=_srv(); engine_stats = srv.state.engine.get_stats() if srv.state.engine else None
+        events = srv.state.engine.get_events(limit=10) if srv.state.engine else []
+        blocked = srv.state.engine.get_blocked() if srv.state.engine else []
 
         stats_summary = {
-            "scan_alerts": state.engine.get_stats().scan_alerts if state.engine else 0,
-            "syn_flood_alerts": state.engine.get_stats().syn_flood_alerts if state.engine else 0,
-            "dns_tunnel_alerts": state.engine.get_stats().dns_tunnel_alerts if state.engine else 0,
-            "malicious_domain_blocks": state.engine.get_stats().malicious_domain_blocks if state.engine else 0,
-            "vpn_detections": state.engine.get_stats().vpn_detections if state.engine else 0,
+            "scan_alerts": srv.state.engine.get_stats().scan_alerts if srv.state.engine else 0,
+            "syn_flood_alerts": srv.state.engine.get_stats().syn_flood_alerts if srv.state.engine else 0,
+            "dns_tunnel_alerts": srv.state.engine.get_stats().dns_tunnel_alerts if srv.state.engine else 0,
+            "malicious_domain_blocks": srv.state.engine.get_stats().malicious_domain_blocks if srv.state.engine else 0,
+            "vpn_detections": srv.state.engine.get_stats().vpn_detections if srv.state.engine else 0,
         }
 
         recent_events = []
@@ -459,4 +462,3 @@ __all__ = [
     "run_analyst_step",
     "suggest_block_rule_tool",
 ]
-PYEOF
