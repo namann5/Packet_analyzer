@@ -610,7 +610,7 @@ async def get_ai_stats() -> dict[str, Any]:
             "malicious_domain_blocks": stats.malicious_domain_blocks,
             "vpn_detections": stats.vpn_detections,
         }
-    return {}
+    return state.stats_snapshot()
 
 
 @app.get("/api/ai/events")
@@ -630,7 +630,7 @@ async def get_ai_events(limit: int = 50) -> list[dict[str, Any]]:
             }
             for e in events
         ]
-    return []
+    return list(state.events)[:limit]
 
 
 @app.get("/api/ai/blocked")
@@ -649,7 +649,7 @@ async def get_ai_blocked() -> list[dict[str, Any]]:
             }
             for b in blocked
         ]
-    return []
+    return [connection for connection in state.connections if connection.get("blocked")]
 
 
 @app.get("/api/ai/summary")
