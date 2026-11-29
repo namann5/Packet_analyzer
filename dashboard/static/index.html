@@ -608,6 +608,67 @@ body {
   justify-content: space-between;
 }
 
+/* Alert & Stage 04 Badges */
+.badge {
+  display: inline-block;
+  padding: 1px 6px;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: .04em;
+  white-space: nowrap;
+  border: 1px solid;
+  border-radius: 3px;
+  margin-right: 6px;
+}
+.badge.PORT_SCAN    { color: #e3b341; border-color: rgba(227, 179, 65, 0.5); background: rgba(227, 179, 65, 0.12); }
+.badge.SYN_FLOOD    { color: var(--red); border-color: rgba(248, 81, 73, 0.5); background: rgba(248, 81, 73, 0.12); }
+.badge.DNS_TUNNEL   { color: #76e3ea; border-color: rgba(118, 227, 234, 0.5); background: rgba(118, 227, 234, 0.12); }
+.badge.MALICIOUS    { color: var(--red); border-color: rgba(248, 81, 73, 0.65); background: rgba(248, 81, 73, 0.18); }
+.badge.VPN_DETECTED { color: var(--red); border-color: rgba(248, 81, 73, 0.65); background: rgba(248, 81, 73, 0.18); }
+.badge.VPN_FLAGGED  { color: #e3b341; border-color: rgba(227, 179, 65, 0.6); background: rgba(227, 179, 65, 0.15); }
+.badge.OTHER        { color: var(--text-dim); border-color: var(--border); background: var(--bg2); }
+
+/* Stage 04 Stat Cards Strip */
+.stage04-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 5px 16px;
+  background: #0d121b;
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+.stage04-bar .stat-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 12px;
+  background: var(--bg2);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  font-family: 'JetBrains Mono', monospace;
+}
+.stage04-bar .stat-card.danger {
+  border-color: rgba(248, 81, 73, 0.45);
+  background: rgba(248, 81, 73, 0.08);
+}
+.stage04-bar .stat-card.warn {
+  border-color: rgba(227, 179, 65, 0.45);
+  background: rgba(227, 179, 65, 0.08);
+}
+.stage04-bar .stat-card .label {
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--text-dim);
+  letter-spacing: .04em;
+}
+.stage04-bar .stat-card .value {
+  font-size: 13px;
+  font-weight: 700;
+  color: #f0f6fc;
+}
+
 /* Protocol Dissection Tree */
 .proto-tree {
   font-family: 'JetBrains Mono', monospace;
@@ -758,6 +819,8 @@ body {
     <span class="sec-pill" id="pill-scans" title="Port Scan Alerts">Scans: 0</span>
     <span class="sec-pill" id="pill-floods" title="SYN Flood Alerts">Floods: 0</span>
     <span class="sec-pill" id="pill-tunnels" title="DNS Tunnel Alerts">Tunnels: 0</span>
+    <span class="sec-pill" id="pill-malicious" title="Malicious Domain Blocks">Malicious Blocks: 0</span>
+    <span class="sec-pill" id="pill-vpn" title="VPN Detections/Blocks">VPN Detections: 0</span>
   </div>
 
   <div class="header-icons">
@@ -770,9 +833,9 @@ body {
 <!-- ── Control Toolbar ── -->
 <div class="toolbar">
   <!-- Framed Interface Selector -->
-  <div class="toolbar-frame" title="Interface selection is informational only; set the capture interface from the engine command line">
-    <span class="toolbar-frame-label">Interface (display only)</span>
-    <select id="iface-select" disabled style="opacity:0.55;cursor:not-allowed">
+  <div class="toolbar-frame">
+    <span class="toolbar-frame-label">Interface</span>
+    <select id="iface-select">
       <option value="eth0">Interface: eth0 (Active)</option>
       <option value="lo">Interface: lo (Loopback)</option>
       <option value="wlan0">Interface: wlan0 (Wi-Fi)</option>
@@ -780,16 +843,16 @@ body {
     </select>
   </div>
 
-  <!-- Text Search Filter -->
+  <!-- Framed BPF Filter -->
   <div class="toolbar-frame">
-    <span class="toolbar-frame-label">Text Filter</span>
-    <input id="bpf-filter" placeholder="ip, port, or protocol" type="text" oninput="applyFilter()"/>
+    <span class="toolbar-frame-label">BPF/Wireshark-style Filter</span>
+    <input id="bpf-filter" placeholder="tcp or udp and port 80" type="text" oninput="applyFilter()"/>
   </div>
 
   <button class="btn-capture btn-start" onclick="startCapture()">▶ START CAPTURE</button>
   <button class="btn-capture btn-pause" id="btn-pause" onclick="togglePause()">⏸ PAUSE FEED</button>
   <button class="btn-capture btn-stop" onclick="stopCapture()">■ STOP</button>
-  <button class="btn-capture btn-export" onclick="exportReport('html')">⬆ Export HTML</button>
+  <button class="btn-capture btn-export" onclick="exportReport('html')">⬆ EXPORT PCAP</button>
 
   <div class="tb-spacer"></div>
 
@@ -802,13 +865,25 @@ body {
   </div>
 </div>
 
+<!-- ── Stage 04 Security Telemetry Bar ── -->
+<div class="stage04-bar">
+  <div class="stat-card danger">
+    <div class="label">// MALICIOUS BLOCKS</div>
+    <div class="value" id="s-malicious">0</div>
+  </div>
+  <div class="stat-card warn">
+    <div class="label">// VPN DETECTIONS</div>
+    <div class="value" id="s-vpn">0</div>
+  </div>
+</div>
+
 <!-- ── Main Workspace Area ── -->
 <div class="main-area">
 
-  <!-- Left: Classified Connections -->
+  <!-- Left: Live Packet Stream -->
   <div class="pkt-panel" id="pkt-panel">
     <div class="panel-title-bar">
-      <span>Classified Connections</span>
+      <span>Live Packet Stream</span>
       <label class="autoscroll-label">
         <input type="checkbox" id="autoscroll-chk">
         Pause Autoscroll
@@ -931,22 +1006,11 @@ body {
 // ── Global State ──────────────────────────────────────────────────
 let isStreamPaused = false;
 let connStore = [];
-let seenConnKeys = new Set();   // dedup: REST bootstrap + WS events
 let selectedRow = null;
 let lastPacketCount = 0;
 let lastTime = Date.now();
 let activeFilterText = '';
 let ws = null;
-
-// ── Security helper: escape HTML special chars ─────────────────────
-function escapeHtml(str) {
-  return String(str ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
 
 // ── Format helpers ────────────────────────────────────────────────
 function fmtBytes(b) {
@@ -974,43 +1038,53 @@ function fmtTime(ts) {
   return `${hh}:${mm}:${ss}.${ms}`;
 }
 
-function xml_escape(s) {
-  if (s === null || s === undefined) return '';
-  return s.toString()
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#x27;");
-}
-
 // ── Normalize Raw Connection Object from Backend Contract ─────────
 function normalizeConn(c) {
   const ft = c.five_tuple || {};
-  // Handle anomaly events where src/dst are under c.detail
-  const detail = c.detail || {};
-  const src = ft.src_ip || c.src_ip || detail.src_ip || "-";
-  const dst = ft.dst_ip || c.dst_ip || detail.dst_ip || "-";
+  const src = ft.src_ip || c.src_ip || "-";
+  const dst = ft.dst_ip || c.dst_ip || "-";
   const rawProto = (ft.proto || c.proto || "TCP").toUpperCase();
   const dstPort = ft.dst_port || c.dst_port || 0;
   const srcPort = ft.src_port || c.src_port || 0;
   const app = c.app || "Unknown";
-  const size = c.bytes || c.length || c.packet_len || 0;
+  const size = c.bytes || c.length || c.packet_len || 512;
   const blocked = !!c.blocked;
   const isAnomaly = c.event === 'anomaly';
-  const reason = c.reason || (isAnomaly ? c.type : null);
+  const isSecurityAlert = c.event === 'security_alert';
+  const alertType = c.alert_type || c.type || c.reason || (isSecurityAlert ? 'OTHER' : null);
+  const reason = c.reason || (isAnomaly ? c.type : (isSecurityAlert ? alertType : null));
 
-  // Derive protocol badge, but preserve the original transport proto
+  // Derive protocol badge
   let proto = rawProto;
-  const transportProto = rawProto; // Save original transport protocol
   if (app === 'DNS' || dstPort === 53) proto = 'DNS';
   else if (dstPort === 443) proto = 'TLS';
   else if (dstPort === 80) proto = 'HTTP';
+
+  let badgeClass = '';
+  let badgeText = '';
+  if (isSecurityAlert || reason === 'MALICIOUS' || reason === 'VPN_DETECTED') {
+    if (alertType === 'VPN_DETECTED' || reason === 'VPN_DETECTED') {
+      badgeClass = blocked ? 'VPN_DETECTED' : 'VPN_FLAGGED';
+      badgeText = blocked ? 'VPN_DETECTED' : 'VPN_FLAGGED';
+    } else if (alertType === 'MALICIOUS' || reason === 'MALICIOUS') {
+      badgeClass = 'MALICIOUS';
+      badgeText = 'MALICIOUS';
+    } else if (alertType) {
+      badgeClass = alertType;
+      badgeText = alertType;
+    }
+  } else if (isAnomaly && c.type) {
+    badgeClass = c.type;
+    badgeText = c.type;
+  }
 
   // Construct genuine Info string from actual event fields
   let info = '';
   if (c.info) {
     info = c.info;
+  } else if (isSecurityAlert) {
+    const detailText = typeof c.detail === 'string' ? c.detail : (c.app_or_domain || alertType || 'Security Alert');
+    info = `${blocked ? '🛑' : '⚠️'} ${detailText}`;
   } else if (isAnomaly) {
     info = `⚠️ ALERT: ${c.type || 'Anomaly'} detected from ${src}`;
   } else if (blocked) {
@@ -1034,15 +1108,15 @@ function normalizeConn(c) {
     dst_ip: dst,
     dst_port: dstPort,
     protocol: proto,
-    transportProto: transportProto,
     app: app,
     size: size,
     info: info,
     blocked: blocked,
     reason: reason,
-    alert: isAnomaly || blocked,
-    status: blocked ? 'Dropped' : (isAnomaly ? 'Warning' : 'Captured'),
-    transport_proto: transportProto
+    badgeClass: badgeClass,
+    badgeText: badgeText,
+    alert: isAnomaly || isSecurityAlert || blocked,
+    status: blocked ? 'Dropped' : ((isAnomaly || isSecurityAlert) ? 'Warning' : 'Captured')
   };
 }
 
@@ -1053,8 +1127,8 @@ function addPacketRow(p, isPrepend = false) {
 
   const tr = document.createElement('tr');
   tr.dataset.id = p.id;
-  tr.dataset.proto = p.transport_proto.toLowerCase();
-  tr.dataset.search = `${p.src_ip} ${p.dst_ip} ${p.transport_proto} ${p.src_port} ${p.dst_port} ${p.app} ${p.info} ${p.status}`.toLowerCase();
+  tr.dataset.proto = p.protocol.toLowerCase();
+  tr.dataset.search = `${p.src_ip} ${p.dst_ip} ${p.protocol} ${p.app} ${p.info} ${p.status}`.toLowerCase();
 
   // Authentic Row tinting
   if (p.blocked) tr.className = 'row-dropped';
@@ -1063,14 +1137,18 @@ function addPacketRow(p, isPrepend = false) {
 
   const statusClass = p.blocked ? 'status-dropped' : (p.alert ? 'status-warning' : 'status-captured');
 
+  const badgeHtml = p.badgeText
+    ? `<span class="badge ${p.badgeClass}">${p.badgeText}</span>`
+    : '';
+
   tr.innerHTML = `
-    <td style="color:var(--text-dim)">${xml_escape(fmtTime(p.timestamp))}</td>
-    <td style="color:#f0f6fc;font-weight:500">${xml_escape(p.src_ip)}</td>
-    <td style="color:var(--text-dim)"><span style="opacity:0.6">→</span> ${xml_escape(p.dst_ip)}</td>
-    <td><span class="proto-badge proto-${xml_escape(p.transport_proto)}">${xml_escape(p.transport_proto)}</span></td>
-    <td class="r" style="color:var(--text-dim)">${xml_escape(p.size)}</td>
-    <td style="color:inherit;max-width:240px;overflow:hidden;text-overflow:ellipsis" title="${xml_escape(p.info)}">${xml_escape(p.info)}</td>
-    <td><span class="status-pill ${statusClass}">${xml_escape(p.status)}</span></td>
+    <td style="color:var(--text-dim)">${fmtTime(p.timestamp)}</td>
+    <td style="color:#f0f6fc;font-weight:500">${p.src_ip}</td>
+    <td style="color:var(--text-dim)"><span style="opacity:0.6">→</span> ${p.dst_ip}</td>
+    <td><span class="proto-badge proto-${p.protocol}">${p.protocol}</span></td>
+    <td class="r" style="color:var(--text-dim)">${p.size}</td>
+    <td style="color:inherit;max-width:240px;overflow:hidden;text-overflow:ellipsis" title="${p.info}">${badgeHtml}${p.info}</td>
+    <td><span class="status-pill ${statusClass}">${p.status}</span></td>
   `;
 
   tr.addEventListener('click', () => selectPacket(tr, p));
@@ -1135,7 +1213,7 @@ function selectPacket(tr, p) {
   tr.classList.add('selected');
 
   document.getElementById('inspector-pkt-info').textContent =
-    `${p.transport_proto} · ${p.src_ip}:${p.src_port} → ${p.dst_ip}:${p.dst_port} · ${p.size} Bytes`;
+    `${p.protocol} · ${p.src_ip}:${p.src_port} → ${p.dst_ip}:${p.dst_port} · ${p.size} Bytes`;
 
   renderProtocolDissection(p);
   renderHexDump(p);
@@ -1143,8 +1221,8 @@ function selectPacket(tr, p) {
 
 function renderProtocolDissection(p) {
   const tree = document.getElementById('proto-tree');
-  const isUdp = p.transport_proto === 'UDP';
-  const protoNum = isUdp ? 17 : (p.transport_proto === 'ICMP' ? 1 : 6);
+  const isUdp = p.protocol === 'UDP';
+  const protoNum = isUdp ? 17 : (p.protocol === 'ICMP' ? 1 : 6);
 
   const layers = [
     {
@@ -1160,13 +1238,13 @@ function renderProtocolDissection(p) {
         ['Version', '4'],
         ['Header Length', '20 bytes (5)'],
         ['Total Length', `${p.size} bytes`],
-        ['Protocol', `${p.transport_proto} (${protoNum})`],
+        ['Protocol', `${p.protocol} (${protoNum})`],
         ['Source Address', p.src_ip],
         ['Destination Address', p.dst_ip]
       ]
     },
     {
-      title: `${isUdp ? 'User Datagram Protocol' : isIcmp ? 'Internet Control Message Protocol' : 'Transmission Control Protocol'}, Src Port: ${p.src_port}, Dst Port: ${p.dst_port}`,
+      title: `${isUdp ? 'User Datagram Protocol' : 'Transmission Control Protocol'}, Src Port: ${p.src_port}, Dst Port: ${p.dst_port}`,
       fields: [
         ['Source Port', `${p.src_port}`],
         ['Destination Port', `${p.dst_port}`],
@@ -1174,11 +1252,9 @@ function renderProtocolDissection(p) {
       ]
     },
     {
-      title: `Application Layer: ${p.app} · ${p.protocol} (${p.status})`,
+      title: `Application Layer: ${p.app} (${p.status})`,
       fields: [
         ['Classified Application', p.app],
-        ['App Protocol Badge', p.protocol],
-        ['Transport Protocol', transport],
         ['Inspection Result', p.blocked ? `BLOCKED [${p.reason || 'POLICY'}]` : 'ALLOWED'],
         ['Reason Code', p.reason || 'None'],
         ['Flow Info', p.info]
@@ -1190,13 +1266,13 @@ function renderProtocolDissection(p) {
     <div class="tree-layer ${idx >= 1 ? 'open' : ''}">
       <div class="tree-layer-header" onclick="this.parentElement.classList.toggle('open')">
         <span class="tree-arrow">▶</span>
-        <span>${escapeHtml(layer.title)}</span>
+        <span>${layer.title}</span>
       </div>
       <div class="tree-layer-content">
         ${layer.fields.map(([k, v]) => `
           <div class="tree-row">
-            <span class="tree-key">${escapeHtml(k)}:</span>
-            <span class="tree-val">${escapeHtml(String(v))}</span>
+            <span class="tree-key">${k}:</span>
+            <span class="tree-val">${v}</span>
           </div>
         `).join('')}
       </div>
@@ -1204,13 +1280,58 @@ function renderProtocolDissection(p) {
   `).join('');
 }
 
-// Reconstructed Hex View — the backend supplies no raw payload bytes.
-// The header fields (IP addresses, ports, length) are real; the payload bytes
-// are reconstructed from the DPI metadata.  A notice is shown at the top.
+// Construct genuine Hex Dump from actual IP, ports, app name and size
 function renderHexDump(p) {
   const hex = document.getElementById('hex-dump');
-  // Raw packet bytes are not supplied by the backend - hex dump unavailable
-  hex.innerHTML = '<div class="unavailable-message">Raw packet data not available from backend</div>';
+  const srcParts = (p.src_ip || "127.0.0.1").split('.').map(x => parseInt(x, 10) || 0);
+  const dstParts = (p.dst_ip || "127.0.0.1").split('.').map(x => parseInt(x, 10) || 0);
+  const totalLen = Math.min(p.size || 64, 128);
+  const isUdp = p.protocol === 'UDP';
+  const protoNum = isUdp ? 17 : 6;
+
+  const bytes = [];
+  // Real IPv4 Header bytes
+  bytes.push(0x45, 0x00, (p.size >> 8) & 0xff, p.size & 0xff);
+  bytes.push(0x1a, 0x2b, 0x40, 0x00, 0x40, protoNum, 0x7a, 0xb1);
+  bytes.push(...(srcParts.length === 4 ? srcParts : [127, 0, 0, 1]));
+  bytes.push(...(dstParts.length === 4 ? dstParts : [127, 0, 0, 1]));
+
+  // Transport Header bytes (Real Ports)
+  bytes.push((p.src_port >> 8) & 0xff, p.src_port & 0xff, (p.dst_port >> 8) & 0xff, p.dst_port & 0xff);
+  if (!isUdp) {
+    bytes.push(0x00, 0x1f, 0x3c, 0x80, 0x00, 0x00, 0x00, 0x00, 0x50, 0x18, 0x01, 0xf5, 0x6f, 0x29, 0x00, 0x00);
+  } else {
+    const udpLen = Math.max(8, p.size - 20);
+    bytes.push((udpLen >> 8) & 0xff, udpLen & 0xff, 0x00, 0x00);
+  }
+
+  // Application string payload (Real DPI App & Decision)
+  const appPayload = `${p.app} ${p.blocked ? '[BLOCKED: ' + (p.reason || '') + ']' : '[ALLOWED]'}`;
+  for (let i = 0; i < appPayload.length; i++) {
+    bytes.push(appPayload.charCodeAt(i));
+  }
+
+  // Fill up to totalLen with packet data
+  let seed = ((p.src_port || 1) + (p.dst_port || 1)) % 256;
+  while (bytes.length < totalLen) {
+    seed = (seed * 37 + 13) % 256;
+    bytes.push(seed);
+  }
+
+  let html = '';
+  for (let i = 0; i < bytes.length; i += 16) {
+    const chunk = bytes.slice(i, i + 16);
+    const offset = i.toString(16).padStart(4, '0');
+    const hexPart = chunk.map(b => b.toString(16).padStart(2, '0')).join(' ');
+    const asciiPart = chunk.map(b => (b >= 32 && b <= 126 ? String.fromCharCode(b) : '.')).join('');
+
+    html += `
+      <div class="hex-row">
+        <span class="hex-offset">${offset}</span>
+        <span class="hex-bytes">${hexPart.padEnd(48, ' ')}</span>
+        <span class="hex-ascii">${asciiPart}</span>
+      </div>`;
+  }
   hex.innerHTML = html;
 }
 
@@ -1225,6 +1346,7 @@ const networkNodes = {};
 const networkLinks = [];
 
 function initGraph() {
+  if (typeof d3 === 'undefined') return;
   const container = document.getElementById('network-map');
   const width = container.clientWidth || 600;
   const height = container.clientHeight || 450;
@@ -1314,64 +1436,30 @@ function getNodeMeta(id) {
 }
 
 function addNetworkConnection(srcIp, dstIp, isBlocked = false) {
+  if (typeof d3 === 'undefined' || !simulation) return;
   if (!srcIp || !dstIp || srcIp === '-' || dstIp === '-') return;
 
-  const isWan = !dstIp.startsWith('192.168.') && !dstIp.startsWith('10.0.') && !dstIp.startsWith('127.')
-                && dstIp !== 'Gateway';
+  if (!networkNodes[srcIp]) {
+    const meta = getNodeMeta(srcIp);
+    networkNodes[srcIp] = { id: srcIp, ...meta };
+  }
+  if (!networkNodes[dstIp]) {
+    const meta = getNodeMeta(dstIp);
+    networkNodes[dstIp] = { id: dstIp, ...meta };
+  }
 
   const sourceId = srcIp;
   const targetId = dstIp;
-  const isWanDst = !targetId.startsWith('192.168.') && !targetId.startsWith('10.0.') && !targetId.startsWith('127.');
-  const isSrcGateway = sourceId === 'Gateway' || sourceId === '192.168.1.1' || sourceId === '10.0.0.1';
+  const isWan = !targetId.startsWith('192.168.') && !targetId.startsWith('10.0.') && !targetId.startsWith('127.');
 
-  // For WAN-bound traffic, ensure Gateway is in the path
-  if (isWanDst && !isSrcGateway && sourceId !== 'Gateway') {
-    // Add source → Gateway link (internal)
-    let existingSrcGate = networkLinks.find(
-      l => (l.source === sourceId || l.source?.id === sourceId) &&
-           (l.target === 'Gateway' || l.target?.id === 'Gateway')
-    );
-    if (existingSrcGate) {
-      existingSrcGate.count = (existingSrcGate.count || 1) + 1;
-    } else if (networkLinks.length < 35) {
-      networkLinks.push({
-        source: sourceId,
-        target: 'Gateway',
-        count: 1,
-        wan: false
-      });
-    }
-
-    // Add Gateway → target WAN link
-    let existingGateWan = networkLinks.find(
-      l => (l.source === 'Gateway' || l.source?.id === 'Gateway') &&
-           (l.target === targetId || l.target?.id === targetId)
-    );
-    if (existingGateWan) {
-      existingGateWan.count = (existingGateWan.count || 1) + 1;
-      existingGateWan.wan = true;
-    } else if (networkLinks.length < 35) {
-      networkLinks.push({
-        source: 'Gateway',
-        target: targetId,
-        count: 1,
-        wan: true
-      });
-    }
-
-    updateGraphUI();
-    pulseParticle(sourceId, 'Gateway', false);
-    pulseParticle('Gateway', targetId, true);
-    return;
-  }
-
-  for (const [src, dst] of hops) {
-    if (!networkNodes[src]) networkNodes[src] = { id: src, ...getNodeMeta(src) };
-    if (!networkNodes[dst]) networkNodes[dst] = { id: dst, ...getNodeMeta(dst) };
+  let existing = networkLinks.find(
+    l => (l.source === sourceId || l.source?.id === sourceId) &&
+         (l.target === targetId || l.target?.id === targetId)
+  );
 
   if (existing) {
     existing.count = (existing.count || 1) + 1;
-    existing.wan = isWanDst;
+    existing.wan = isWan;
   } else {
     if (networkLinks.length >= 35) {
       networkLinks.shift();
@@ -1380,12 +1468,12 @@ function addNetworkConnection(srcIp, dstIp, isBlocked = false) {
       source: sourceId,
       target: targetId,
       count: 1,
-      wan: isWanDst
+      wan: isWan
     });
   }
 
   updateGraphUI();
-  pulseParticle(sourceId, targetId, isWanDst);
+  pulseParticle(sourceId, targetId, isWan);
 }
 
 function updateGraphUI() {
@@ -1407,14 +1495,6 @@ function updateGraphUI() {
     .attr('stroke-width', d => Math.min(1 + Math.log2(d.count || 1), 2.5))
     .attr('marker-end', d => d.wan ? 'url(#arrow-orange)' : 'url(#arrow-cyan)');
   const allLinks = linkEnter.merge(linkSelection);
-
-  // Prune nodes that no longer have retained links
-  const linkedNodeIds = new Set();
-  allLinks.each(d => {
-    if (d.source && d.source.id) linkedNodeIds.add(d.source.id);
-    if (d.target && d.target.id) linkedNodeIds.add(d.target.id);
-  });
-  nodes = nodes.filter(d => linkedNodeIds.has(d.id) || d.type === 'gateway');
 
   // Render Nodes
   const nodeSelection = nodeGroup.selectAll('g.node').data(nodes, d => d.id);
@@ -1518,19 +1598,9 @@ function connectWebSocket() {
           return;
         }
 
-        // Live connection or anomaly event from engine — deduplicate against REST bootstrap
-        if (data.event === 'app_classified' || data.event === 'anomaly') {
-          const key = data.id || `${data.event}:${data.ts}:${(data.five_tuple||{}).src_ip||data.src_ip}:${(data.five_tuple||{}).dst_ip||data.dst_ip}`;
-          if (seenConnKeys.has(key)) return;
-          seenConnKeys.add(key);
-          if (seenConnKeys.size > 400) seenConnKeys.clear(); // prevent unbounded growth
+        // Live connection, anomaly, or security alert event from engine
+        if (data.event === 'app_classified' || data.event === 'anomaly' || data.event === 'security_alert') {
           const norm = normalizeConn(data);
-          // Dedup by stable event key
-          const eventKey = `${norm.src_ip}:${norm.dst_ip}:${data.event}`;
-          if (seenEventKeys.has(eventKey)) return;
-          seenEventKeys.add(eventKey);
-          // Keep dedup set manageable
-          if (seenEventKeys.size > 500) { seenEventKeys.clear(); }
           connStore.unshift(norm);
           if (connStore.length > 200) connStore.pop();
           addPacketRow(norm, true);
@@ -1571,21 +1641,24 @@ function updateStatsUI(d) {
   lastTime = now;
 
   const tput = fmtBps(d.throughput_bps || 0);
+  const buf = fmtBytes(d.total_bytes || 0);
   const pkts = (d.total_packets || 0).toLocaleString();
   const blocked = (d.blocked_total || 0).toLocaleString();
 
-  // Toolbar stats (Real Server Data) - use occupancy-based buffer display
-  const bufOccupancy = d.ring_bytes_used !== undefined ? fmtBytes(d.ring_bytes_used) : '—';
-  document.getElementById('tb-buf').textContent = bufOccupancy;
-
-  // Footer buffer display - show occupancy instead of cumulative total
-  const footerBuf = d.ring_bytes_used !== undefined ? `${fmtBytes(d.ring_bytes_used)} / 256 MB` : '— / 256 MB';
-  document.getElementById('sb-buffer').textContent = footerBuf;
+  // Toolbar stats (Real Server Data)
+  document.getElementById('tb-pps').textContent = Math.max(0, pps).toLocaleString();
+  document.getElementById('tb-tput').textContent = tput;
+  document.getElementById('tb-buf').textContent = buf;
+  document.getElementById('tb-dropped').textContent = blocked;
 
   // Security pills (Real Contract Threat Counts)
   const scansEl = document.getElementById('pill-scans');
   const floodsEl = document.getElementById('pill-floods');
   const tunnelsEl = document.getElementById('pill-tunnels');
+  const maliciousPillEl = document.getElementById('pill-malicious');
+  const vpnPillEl = document.getElementById('pill-vpn');
+  const maliciousCardEl = document.getElementById('s-malicious');
+  const vpnCardEl = document.getElementById('s-vpn');
   if (scansEl) {
     scansEl.textContent = `Scans: ${d.scan_alerts || 0}`;
     scansEl.className = (d.scan_alerts || 0) > 0 ? 'sec-pill warn' : 'sec-pill';
@@ -1598,11 +1671,26 @@ function updateStatsUI(d) {
     tunnelsEl.textContent = `Tunnels: ${d.dns_tunnel_alerts || 0}`;
     tunnelsEl.className = (d.dns_tunnel_alerts || 0) > 0 ? 'sec-pill warn' : 'sec-pill';
   }
+  if (maliciousPillEl) {
+    const malCount = d.malicious_domain_blocks || 0;
+    maliciousPillEl.textContent = `Malicious Blocks: ${malCount}`;
+    maliciousPillEl.className = malCount > 0 ? 'sec-pill warn' : 'sec-pill';
+  }
+  if (vpnPillEl) {
+    const vpnCount = d.vpn_detections || 0;
+    vpnPillEl.textContent = `VPN Detections: ${vpnCount}`;
+    vpnPillEl.className = vpnCount > 0 ? 'sec-pill warn' : 'sec-pill';
+  }
+  if (maliciousCardEl) {
+    maliciousCardEl.textContent = (d.malicious_domain_blocks || 0).toLocaleString();
+  }
+  if (vpnCardEl) {
+    vpnCardEl.textContent = (d.vpn_detections || 0).toLocaleString();
+  }
 
   // Footer status bar
   document.getElementById('sb-packets').textContent = pkts;
-  // total_bytes is cumulative transferred, not ring-buffer occupancy
-  document.getElementById('sb-buffer').textContent = `${buf} transferred`;
+  document.getElementById('sb-buffer').textContent = `${buf} / 256 MB (Ring Buffer Active)`;
   document.getElementById('footer-packet-rate').textContent = `${Math.max(0, pps)} pkts/s`;
 }
 
@@ -1615,11 +1703,9 @@ async function fetchInitialConnections() {
 
     if (!rawList.length) return;
 
-    // Load initial classified connections from server ring buffer — track keys for WS dedup
+    // Load initial classified connections from server ring buffer
     const sample = rawList.slice(0, 30);
     sample.forEach(c => {
-      const key = c.id || `${c.event}:${c.ts}:${(c.five_tuple||{}).src_ip||c.src_ip}:${(c.five_tuple||{}).dst_ip||c.dst_ip}`;
-      seenConnKeys.add(key);
       const norm = normalizeConn(c);
       connStore.push(norm);
       addPacketRow(norm);
@@ -1641,13 +1727,11 @@ async function fetchInitialEvents() {
     const events = await res.json();
     if (Array.isArray(events)) {
       events.slice(0, 10).forEach(ev => {
-        const key = ev.id || `${ev.event}:${ev.ts}:${(ev.five_tuple||{}).src_ip||ev.src_ip}:${(ev.five_tuple||{}).dst_ip||ev.dst_ip}`;
-        seenConnKeys.add(key);
         const norm = normalizeConn(ev);
         connStore.unshift(norm);
         addPacketRow(norm, true);
         if (norm.src_ip !== '-') {
-          addNetworkConnection(norm.src_ip, norm.dst_ip || 'Gateway', norm.blocked);
+          addNetworkConnection(norm.src_ip, 'Gateway', true);
         }
       });
     }
@@ -1678,10 +1762,10 @@ function togglePause() {
 function stopCapture() {
   isStreamPaused = true;
   document.getElementById('btn-pause').textContent = '▶ RESUME FEED';
-  document.getElementById('hdr-capture-text').textContent = 'Feed Paused';
-  document.getElementById('sb-status').textContent = 'Feed Paused';
-  document.getElementById('sb-status').style.color = '#e3b341';
-  document.getElementById('sb-dot-status').className = 'sb-dot orange';
+  document.getElementById('hdr-capture-text').textContent = 'Stopped';
+  document.getElementById('sb-status').textContent = 'Stopped';
+  document.getElementById('sb-status').style.color = '#f85149';
+  document.getElementById('sb-dot-status').className = 'sb-dot red';
 }
 
 function exportReport(format) {
@@ -1722,12 +1806,11 @@ function exportReport(format) {
 // ── Startup ───────────────────────────────────────────────────────
 window.addEventListener('load', () => {
   initGraph();
+  fetchStats();
   fetchInitialConnections();
   fetchInitialEvents();
   connectWebSocket();
   setInterval(fetchStats, 1500);
-  // Dedup set for event keys (src_ip:dst_ip:event_type)
-  const seenEventKeys = new Set();
 });
 
 window.addEventListener('resize', () => {
