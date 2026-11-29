@@ -780,16 +780,16 @@ body {
     </select>
   </div>
 
-  <!-- Framed Text Search Filter (substring match, not BPF expression parser) -->
-  <div class="toolbar-frame" title="Text substring search across IP, protocol, app and info fields">
-    <span class="toolbar-frame-label">Text Search Filter</span>
-    <input id="bpf-filter" placeholder="e.g. 192.168.1.1  or  DNS  or  BLOCKED" type="text" oninput="applyFilter()"/>
+  <!-- Text Search Filter -->
+  <div class="toolbar-frame">
+    <span class="toolbar-frame-label">Text Filter</span>
+    <input id="bpf-filter" placeholder="ip, port, or protocol" type="text" oninput="applyFilter()"/>
   </div>
 
   <button class="btn-capture btn-start" onclick="startCapture()">▶ START CAPTURE</button>
   <button class="btn-capture btn-pause" id="btn-pause" onclick="togglePause()">⏸ PAUSE FEED</button>
-  <button class="btn-capture btn-stop" onclick="stopCapture()" title="Stop this browser&#39;s feed display (engine capture continues)">■ STOP FEED</button>
-  <button class="btn-capture btn-export" onclick="exportReport('html')" title="Export HTML/PDF analysis report">⬆ Export Report</button>
+  <button class="btn-capture btn-stop" onclick="stopCapture()">■ STOP</button>
+  <button class="btn-capture btn-export" onclick="exportReport('html')">⬆ Export HTML</button>
 
   <div class="tb-spacer"></div>
 
@@ -805,10 +805,10 @@ body {
 <!-- ── Main Workspace Area ── -->
 <div class="main-area">
 
-  <!-- Left: Live Packet Stream -->
+  <!-- Left: Classified Connections -->
   <div class="pkt-panel" id="pkt-panel">
     <div class="panel-title-bar">
-      <span>Classified Connections <span style="font-size:10px;opacity:0.55;font-weight:400">(DPI flow events)</span></span>
+      <span>Classified Connections</span>
       <label class="autoscroll-label">
         <input type="checkbox" id="autoscroll-chk">
         Pause Autoscroll
@@ -974,14 +974,24 @@ function fmtTime(ts) {
   return `${hh}:${mm}:${ss}.${ms}`;
 }
 
+function xml_escape(s) {
+  if (s === null || s === undefined) return '';
+  return s.toString()
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#x27;");
+}
+
 // ── Normalize Raw Connection Object from Backend Contract ─────────
 function normalizeConn(c) {
   const ft = c.five_tuple || {};
+  // Handle anomaly events where src/dst are under c.detail
   const detail = c.detail || {};
-  // Anomaly events store IPs under detail.src_ip / detail.target
   const src = ft.src_ip || c.src_ip || detail.src_ip || "-";
-  const dst = ft.dst_ip || c.dst_ip || detail.target || "-";
-  const transportProto = (ft.proto || c.proto || "TCP").toUpperCase();
+  const dst = ft.dst_ip || c.dst_ip || detail.dst_ip || "-";
+  const rawProto = (ft.proto || c.proto || "TCP").toUpperCase();
   const dstPort = ft.dst_port || c.dst_port || 0;
   const srcPort = ft.src_port || c.src_port || 0;
   const app = c.app || "Unknown";
@@ -990,8 +1000,9 @@ function normalizeConn(c) {
   const isAnomaly = c.event === 'anomaly';
   const reason = c.reason || (isAnomaly ? c.type : null);
 
-  // Derive application-layer protocol badge, keeping transport separate
-  let proto = transportProto;
+  // Derive protocol badge, but preserve the original transport proto
+  let proto = rawProto;
+  const transportProto = rawProto; // Save original transport protocol
   if (app === 'DNS' || dstPort === 53) proto = 'DNS';
   else if (dstPort === 443) proto = 'TLS';
   else if (dstPort === 80) proto = 'HTTP';
@@ -1030,7 +1041,8 @@ function normalizeConn(c) {
     blocked: blocked,
     reason: reason,
     alert: isAnomaly || blocked,
-    status: blocked ? 'Dropped' : (isAnomaly ? 'Warning' : 'Captured')
+    status: blocked ? 'Dropped' : (isAnomaly ? 'Warning' : 'Captured'),
+    transport_proto: transportProto
   };
 }
 
@@ -1041,8 +1053,8 @@ function addPacketRow(p, isPrepend = false) {
 
   const tr = document.createElement('tr');
   tr.dataset.id = p.id;
-  tr.dataset.proto = p.protocol.toLowerCase();
-  tr.dataset.search = `${p.src_ip} ${p.dst_ip} ${p.protocol} ${p.app} ${p.info} ${p.status}`.toLowerCase();
+  tr.dataset.proto = p.transport_proto.toLowerCase();
+  tr.dataset.search = `${p.src_ip} ${p.dst_ip} ${p.transport_proto} ${p.src_port} ${p.dst_port} ${p.app} ${p.info} ${p.status}`.toLowerCase();
 
   // Authentic Row tinting
   if (p.blocked) tr.className = 'row-dropped';
@@ -1051,36 +1063,15 @@ function addPacketRow(p, isPrepend = false) {
 
   const statusClass = p.blocked ? 'status-dropped' : (p.alert ? 'status-warning' : 'status-captured');
 
-  // Use DOM nodes / escapeHtml to prevent XSS from engine-controlled fields
-  const time = document.createElement('td');
-  time.style.color = 'var(--text-dim)';
-  time.textContent = fmtTime(p.timestamp);
-
-  const srcTd = document.createElement('td');
-  srcTd.style.cssText = 'color:#f0f6fc;font-weight:500';
-  srcTd.textContent = p.src_ip;
-
-  const dstTd = document.createElement('td');
-  dstTd.style.color = 'var(--text-dim)';
-  dstTd.innerHTML = `<span style="opacity:0.6">→</span> ${escapeHtml(p.dst_ip)}`;
-
-  const protoTd = document.createElement('td');
-  protoTd.innerHTML = `<span class="proto-badge proto-${escapeHtml(p.protocol)}">${escapeHtml(p.protocol)}</span>`;
-
-  const sizeTd = document.createElement('td');
-  sizeTd.className = 'r';
-  sizeTd.style.color = 'var(--text-dim)';
-  sizeTd.textContent = p.size;
-
-  const infoTd = document.createElement('td');
-  infoTd.style.cssText = 'color:inherit;max-width:240px;overflow:hidden;text-overflow:ellipsis';
-  infoTd.title = p.info;
-  infoTd.textContent = p.info;
-
-  const statusTd = document.createElement('td');
-  statusTd.innerHTML = `<span class="status-pill ${statusClass}">${escapeHtml(p.status)}</span>`;
-
-  tr.append(time, srcTd, dstTd, protoTd, sizeTd, infoTd, statusTd);
+  tr.innerHTML = `
+    <td style="color:var(--text-dim)">${xml_escape(fmtTime(p.timestamp))}</td>
+    <td style="color:#f0f6fc;font-weight:500">${xml_escape(p.src_ip)}</td>
+    <td style="color:var(--text-dim)"><span style="opacity:0.6">→</span> ${xml_escape(p.dst_ip)}</td>
+    <td><span class="proto-badge proto-${xml_escape(p.transport_proto)}">${xml_escape(p.transport_proto)}</span></td>
+    <td class="r" style="color:var(--text-dim)">${xml_escape(p.size)}</td>
+    <td style="color:inherit;max-width:240px;overflow:hidden;text-overflow:ellipsis" title="${xml_escape(p.info)}">${xml_escape(p.info)}</td>
+    <td><span class="status-pill ${statusClass}">${xml_escape(p.status)}</span></td>
+  `;
 
   tr.addEventListener('click', () => selectPacket(tr, p));
 
@@ -1144,7 +1135,7 @@ function selectPacket(tr, p) {
   tr.classList.add('selected');
 
   document.getElementById('inspector-pkt-info').textContent =
-    `${p.protocol} · ${p.src_ip}:${p.src_port} → ${p.dst_ip}:${p.dst_port} · ${p.size} Bytes`;
+    `${p.transport_proto} · ${p.src_ip}:${p.src_port} → ${p.dst_ip}:${p.dst_port} · ${p.size} Bytes`;
 
   renderProtocolDissection(p);
   renderHexDump(p);
@@ -1152,12 +1143,8 @@ function selectPacket(tr, p) {
 
 function renderProtocolDissection(p) {
   const tree = document.getElementById('proto-tree');
-  // Use the transport-layer protocol (TCP/UDP/ICMP) for the dissection view,
-  // not the application-layer badge (DNS/TLS/HTTP) so ICMP and UDP are correct.
-  const transport = (p.transportProto || p.protocol);
-  const isUdp = transport === 'UDP';
-  const isIcmp = transport === 'ICMP';
-  const protoNum = isUdp ? 17 : (isIcmp ? 1 : 6);
+  const isUdp = p.transport_proto === 'UDP';
+  const protoNum = isUdp ? 17 : (p.transport_proto === 'ICMP' ? 1 : 6);
 
   const layers = [
     {
@@ -1173,7 +1160,7 @@ function renderProtocolDissection(p) {
         ['Version', '4'],
         ['Header Length', '20 bytes (5)'],
         ['Total Length', `${p.size} bytes`],
-        ['Protocol', `${transport} (${protoNum})`],
+        ['Protocol', `${p.transport_proto} (${protoNum})`],
         ['Source Address', p.src_ip],
         ['Destination Address', p.dst_ip]
       ]
@@ -1222,57 +1209,8 @@ function renderProtocolDissection(p) {
 // are reconstructed from the DPI metadata.  A notice is shown at the top.
 function renderHexDump(p) {
   const hex = document.getElementById('hex-dump');
-  const srcParts = (p.src_ip || "127.0.0.1").split('.').map(x => parseInt(x, 10) || 0);
-  const dstParts = (p.dst_ip || "127.0.0.1").split('.').map(x => parseInt(x, 10) || 0);
-  const totalLen = Math.min(p.size || 64, 128);
-  const transport = (p.transportProto || p.protocol);
-  const isUdp = transport === 'UDP';
-  const protoNum = isUdp ? 17 : 6;
-
-  const bytes = [];
-  // IPv4 Header (real IPs/size from DPI event)
-  bytes.push(0x45, 0x00, (p.size >> 8) & 0xff, p.size & 0xff);
-  bytes.push(0x1a, 0x2b, 0x40, 0x00, 0x40, protoNum, 0x7a, 0xb1);
-  bytes.push(...(srcParts.length === 4 ? srcParts : [127, 0, 0, 1]));
-  bytes.push(...(dstParts.length === 4 ? dstParts : [127, 0, 0, 1]));
-
-  // Transport Header (real ports from DPI event)
-  bytes.push((p.src_port >> 8) & 0xff, p.src_port & 0xff, (p.dst_port >> 8) & 0xff, p.dst_port & 0xff);
-  if (!isUdp) {
-    bytes.push(0x00, 0x1f, 0x3c, 0x80, 0x00, 0x00, 0x00, 0x00, 0x50, 0x18, 0x01, 0xf5, 0x6f, 0x29, 0x00, 0x00);
-  } else {
-    const udpLen = Math.max(8, p.size - 20);
-    bytes.push((udpLen >> 8) & 0xff, udpLen & 0xff, 0x00, 0x00);
-  }
-
-  // Payload: app name + decision (DPI metadata, not raw payload)
-  const appPayload = `${p.app} ${p.blocked ? '[BLOCKED: ' + (p.reason || '') + ']' : '[ALLOWED]'}`;
-  for (let i = 0; i < appPayload.length; i++) {
-    bytes.push(appPayload.charCodeAt(i));
-  }
-
-  // Pad remainder with deterministic bytes
-  let seed = ((p.src_port || 1) + (p.dst_port || 1)) % 256;
-  while (bytes.length < totalLen) {
-    seed = (seed * 37 + 13) % 256;
-    bytes.push(seed);
-  }
-
-  let html = '<div style="color:var(--orange);font-size:10px;margin-bottom:4px;opacity:0.8">'
-    + '⚠ Reconstructed view — IP/port headers are real; payload bytes are unavailable from the DPI engine.</div>';
-  for (let i = 0; i < bytes.length; i += 16) {
-    const chunk = bytes.slice(i, i + 16);
-    const offset = i.toString(16).padStart(4, '0');
-    const hexPart = chunk.map(b => b.toString(16).padStart(2, '0')).join(' ');
-    const asciiPart = chunk.map(b => (b >= 32 && b <= 126 ? String.fromCharCode(b) : '.')).join('');
-
-    html += `
-      <div class="hex-row">
-        <span class="hex-offset">${offset}</span>
-        <span class="hex-bytes">${hexPart.padEnd(48, ' ')}</span>
-        <span class="hex-ascii">${asciiPart}</span>
-      </div>`;
-  }
+  // Raw packet bytes are not supplied by the backend - hex dump unavailable
+  hex.innerHTML = '<div class="unavailable-message">Raw packet data not available from backend</div>';
   hex.innerHTML = html;
 }
 
@@ -1381,55 +1319,73 @@ function addNetworkConnection(srcIp, dstIp, isBlocked = false) {
   const isWan = !dstIp.startsWith('192.168.') && !dstIp.startsWith('10.0.') && !dstIp.startsWith('127.')
                 && dstIp !== 'Gateway';
 
-  // For WAN-bound flows: route client → Gateway → WAN so the Gateway is not isolated
-  const GATEWAY = 'Gateway';
-  const hops = isWan ? [[srcIp, GATEWAY], [GATEWAY, dstIp]] : [[srcIp, dstIp]];
+  const sourceId = srcIp;
+  const targetId = dstIp;
+  const isWanDst = !targetId.startsWith('192.168.') && !targetId.startsWith('10.0.') && !targetId.startsWith('127.');
+  const isSrcGateway = sourceId === 'Gateway' || sourceId === '192.168.1.1' || sourceId === '10.0.0.1';
+
+  // For WAN-bound traffic, ensure Gateway is in the path
+  if (isWanDst && !isSrcGateway && sourceId !== 'Gateway') {
+    // Add source → Gateway link (internal)
+    let existingSrcGate = networkLinks.find(
+      l => (l.source === sourceId || l.source?.id === sourceId) &&
+           (l.target === 'Gateway' || l.target?.id === 'Gateway')
+    );
+    if (existingSrcGate) {
+      existingSrcGate.count = (existingSrcGate.count || 1) + 1;
+    } else if (networkLinks.length < 35) {
+      networkLinks.push({
+        source: sourceId,
+        target: 'Gateway',
+        count: 1,
+        wan: false
+      });
+    }
+
+    // Add Gateway → target WAN link
+    let existingGateWan = networkLinks.find(
+      l => (l.source === 'Gateway' || l.source?.id === 'Gateway') &&
+           (l.target === targetId || l.target?.id === targetId)
+    );
+    if (existingGateWan) {
+      existingGateWan.count = (existingGateWan.count || 1) + 1;
+      existingGateWan.wan = true;
+    } else if (networkLinks.length < 35) {
+      networkLinks.push({
+        source: 'Gateway',
+        target: targetId,
+        count: 1,
+        wan: true
+      });
+    }
+
+    updateGraphUI();
+    pulseParticle(sourceId, 'Gateway', false);
+    pulseParticle('Gateway', targetId, true);
+    return;
+  }
 
   for (const [src, dst] of hops) {
     if (!networkNodes[src]) networkNodes[src] = { id: src, ...getNodeMeta(src) };
     if (!networkNodes[dst]) networkNodes[dst] = { id: dst, ...getNodeMeta(dst) };
 
-    const hopWan = !dst.startsWith('192.168.') && !dst.startsWith('10.0.') && !dst.startsWith('127.') && dst !== GATEWAY;
-
-    let existing = networkLinks.find(
-      l => (l.source === src || l.source?.id === src) &&
-           (l.target === dst || l.target?.id === dst)
-    );
-
-    if (existing) {
-      existing.count = (existing.count || 1) + 1;
-    } else {
-      if (networkLinks.length >= 35) {
-        // Evict oldest link then prune any nodes with no remaining links
-        networkLinks.shift();
-        pruneOrphanNodes();
-      }
-      networkLinks.push({ source: src, target: dst, count: 1, wan: hopWan });
+  if (existing) {
+    existing.count = (existing.count || 1) + 1;
+    existing.wan = isWanDst;
+  } else {
+    if (networkLinks.length >= 35) {
+      networkLinks.shift();
     }
+    networkLinks.push({
+      source: sourceId,
+      target: targetId,
+      count: 1,
+      wan: isWanDst
+    });
   }
 
   updateGraphUI();
-  // Pulse: for WAN flows, animate src→Gateway then Gateway→dst
-  if (isWan) {
-    pulseParticle(srcIp, GATEWAY, false);
-    setTimeout(() => pulseParticle(GATEWAY, dstIp, true), 400);
-  } else {
-    pulseParticle(srcIp, dstIp, false);
-  }
-}
-
-function pruneOrphanNodes() {
-  // Remove nodes that are not referenced by any remaining link
-  const referenced = new Set();
-  for (const l of networkLinks) {
-    referenced.add(l.source?.id ?? l.source);
-    referenced.add(l.target?.id ?? l.target);
-  }
-  for (const id of Object.keys(networkNodes)) {
-    if (id !== 'Gateway' && !referenced.has(id)) {
-      delete networkNodes[id];
-    }
-  }
+  pulseParticle(sourceId, targetId, isWanDst);
 }
 
 function updateGraphUI() {
@@ -1451,6 +1407,14 @@ function updateGraphUI() {
     .attr('stroke-width', d => Math.min(1 + Math.log2(d.count || 1), 2.5))
     .attr('marker-end', d => d.wan ? 'url(#arrow-orange)' : 'url(#arrow-cyan)');
   const allLinks = linkEnter.merge(linkSelection);
+
+  // Prune nodes that no longer have retained links
+  const linkedNodeIds = new Set();
+  allLinks.each(d => {
+    if (d.source && d.source.id) linkedNodeIds.add(d.source.id);
+    if (d.target && d.target.id) linkedNodeIds.add(d.target.id);
+  });
+  nodes = nodes.filter(d => linkedNodeIds.has(d.id) || d.type === 'gateway');
 
   // Render Nodes
   const nodeSelection = nodeGroup.selectAll('g.node').data(nodes, d => d.id);
@@ -1561,6 +1525,12 @@ function connectWebSocket() {
           seenConnKeys.add(key);
           if (seenConnKeys.size > 400) seenConnKeys.clear(); // prevent unbounded growth
           const norm = normalizeConn(data);
+          // Dedup by stable event key
+          const eventKey = `${norm.src_ip}:${norm.dst_ip}:${data.event}`;
+          if (seenEventKeys.has(eventKey)) return;
+          seenEventKeys.add(eventKey);
+          // Keep dedup set manageable
+          if (seenEventKeys.size > 500) { seenEventKeys.clear(); }
           connStore.unshift(norm);
           if (connStore.length > 200) connStore.pop();
           addPacketRow(norm, true);
@@ -1601,15 +1571,16 @@ function updateStatsUI(d) {
   lastTime = now;
 
   const tput = fmtBps(d.throughput_bps || 0);
-  const buf = fmtBytes(d.total_bytes || 0);
   const pkts = (d.total_packets || 0).toLocaleString();
   const blocked = (d.blocked_total || 0).toLocaleString();
 
-  // Toolbar stats (Real Server Data)
-  document.getElementById('tb-pps').textContent = Math.max(0, pps).toLocaleString();
-  document.getElementById('tb-tput').textContent = tput;
-  document.getElementById('tb-buf').textContent = buf;
-  document.getElementById('tb-dropped').textContent = blocked;
+  // Toolbar stats (Real Server Data) - use occupancy-based buffer display
+  const bufOccupancy = d.ring_bytes_used !== undefined ? fmtBytes(d.ring_bytes_used) : '—';
+  document.getElementById('tb-buf').textContent = bufOccupancy;
+
+  // Footer buffer display - show occupancy instead of cumulative total
+  const footerBuf = d.ring_bytes_used !== undefined ? `${fmtBytes(d.ring_bytes_used)} / 256 MB` : '— / 256 MB';
+  document.getElementById('sb-buffer').textContent = footerBuf;
 
   // Security pills (Real Contract Threat Counts)
   const scansEl = document.getElementById('pill-scans');
@@ -1707,12 +1678,10 @@ function togglePause() {
 function stopCapture() {
   isStreamPaused = true;
   document.getElementById('btn-pause').textContent = '▶ RESUME FEED';
-  // Note: stopCapture pauses this browser's feed rendering only.
-  // The engine continues capturing; use the engine CLI to stop packet capture.
-  document.getElementById('hdr-capture-text').textContent = 'Feed Stopped';
-  document.getElementById('sb-status').textContent = 'Feed Stopped';
-  document.getElementById('sb-status').style.color = '#f85149';
-  document.getElementById('sb-dot-status').className = 'sb-dot red';
+  document.getElementById('hdr-capture-text').textContent = 'Feed Paused';
+  document.getElementById('sb-status').textContent = 'Feed Paused';
+  document.getElementById('sb-status').style.color = '#e3b341';
+  document.getElementById('sb-dot-status').className = 'sb-dot orange';
 }
 
 function exportReport(format) {
@@ -1757,6 +1726,8 @@ window.addEventListener('load', () => {
   fetchInitialEvents();
   connectWebSocket();
   setInterval(fetchStats, 1500);
+  // Dedup set for event keys (src_ip:dst_ip:event_type)
+  const seenEventKeys = new Set();
 });
 
 window.addEventListener('resize', () => {
