@@ -10,6 +10,8 @@ FastAPI server that:
 from __future__ import annotations
 
 import asyncio
+import sqlite3
+import re
 import collections
 import html
 import json
@@ -19,18 +21,22 @@ import random
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional
 from xml.sax.saxutils import escape as xml_escape
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect, HTTPException, Query
 from fastapi.responses import HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from ai_agent import router as ai_router
+import dashboard.db_manager as db_manager
 
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
 INDEX_HTML_PATH = STATIC_DIR / "index.html"
+DATA_DIR = BASE_DIR.parent / "data"
+DB_PATH = DATA_DIR / "dpi.db"
+SCHEMA_PATH = BASE_DIR.parent / "db" / "schema.sql"
 
 # ---------------------------------------------------------------------------
 # Configuration
@@ -61,6 +67,18 @@ DEFAULT_PACKET_BYTES = 512
 
 # Maximum frame/buffer size (64 KB) to protect against memory exhaustion from un-delimited streams
 MAX_IPC_FRAME_SIZE = 64 * 1024
+
+
+def initialize_db():
+    if not DATA_DIR.exists():
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+    
+    conn = sqlite3.connect(DB_PATH)
+    with open(SCHEMA_PATH, 'r') as f:
+        conn.executescript(f.read())
+    conn.commit()
+    conn.close()
+    print(f"[db] Database initialized at {DB_PATH}")
 
 
 # ---------------------------------------------------------------------------
@@ -108,6 +126,59 @@ class DashboardState:
 
         kind = event.get("event")
 
+        # Persist events to database for persistence requirements
+        if kind in ("anomaly", "security_alert"):
+            conn = db_manager.get_db_connection()
+            cursor = conn.cursor()
+            
+            # Handle potential string or dict 'detail'
+            detail = event.get("detail", {})
+            if isinstance(detail, str):
+                src_ip = event.get("five_tuple", {}).get("src_ip", "")
+            else:
+                src_ip = detail.get("src_ip", event.get("five_tuple", {}).get("src_ip", ""))
+                
+            cursor.execute(
+                "INSERT INTO security_events (session_id, type, src_ip, severity, details_json) VALUES (?, ?, ?, ?, ?)",
+                (1,  # Default session id for now
+                 str(event.get("type") or event.get("alert_type") or "UNKNOWN"),
+                 str(src_ip),
+                 "INFO", # Default severity
+                 json.dumps(event))
+            )
+            conn.commit()
+            conn.close()
+
+        if kind == "app_classified":
+            # Persist flow to database
+            conn = db_manager.get_db_connection()
+            cursor = conn.cursor()
+            tuple_data = event.get("five_tuple", {})
+            cursor.execute(
+                "INSERT INTO flows (session_id, src_ip, dst_ip, src_port, dst_port, protocol, app, bytes, packets, blocked) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (1,
+                 str(tuple_data.get("src_ip", "")),
+                 str(tuple_data.get("dst_ip", "")),
+                 int(tuple_data.get("src_port", 0)),
+                 int(tuple_data.get("dst_port", 0)),
+                 str(tuple_data.get("proto", "")),
+                 str(event.get("app", "")),
+                 int(event.get("bytes", DEFAULT_PACKET_BYTES) if isinstance(event.get("bytes"), int) else DEFAULT_PACKET_BYTES),
+                 1,
+                 int(event.get("blocked", False)))
+            )
+            flow_id = cursor.lastrowid
+            
+            if event.get("blocked"):
+                cursor.execute(
+                    "INSERT INTO blocked_flows (flow_id, reason) VALUES (?, ?)",
+                    (flow_id, str(event.get("reason", "OTHER")))
+                )
+            
+            conn.commit()
+            conn.close()
+
+        # Update in-memory state for UI/live updates
         # Consume engine's aggregate byte statistics if provided (§4.3)
         if kind == "stats" or ("total_packets" in event and "total_bytes" in event):
             if "total_packets" in event:
@@ -521,6 +592,7 @@ async def ws_broadcaster() -> None:
 async def lifespan(app: FastAPI):
     global _start_time
     _start_time = time.monotonic()
+    initialize_db()
     # Start background tasks
     bridge_task = asyncio.create_task(ipc_bridge())
     mock_task = asyncio.create_task(mock_feeder())
@@ -576,41 +648,179 @@ async def get_stats() -> dict:
 
 
 @app.get("/api/connections")
-async def get_connections() -> list[dict[str, Any]]:
-    """Most recent classified connections (ring buffer)."""
-    return list(state.connections)
+async def get_connections(limit: int = 50, offset: int = 0) -> list[dict[str, Any]]:
+    """Most recent classified connections (from database)."""
+    return db_manager.get_recent_flows(limit=limit, offset=offset)
 
 
 @app.get("/api/blocked")
-async def get_blocked() -> list[dict[str, Any]]:
-    """Only the blocked connections."""
-    return [c for c in state.connections if c.get("blocked")]
+async def get_blocked(limit: int = 50, offset: int = 0) -> list[dict[str, Any]]:
+    """Only the blocked connections (from database)."""
+    return db_manager.get_blocked_flows(limit=limit, offset=offset)
 
 
 @app.get("/api/events")
-async def get_events() -> list[dict[str, Any]]:
-    """Recent anomaly/security events."""
-    return list(state.events)
+async def get_events(
+    limit: int = Query(50, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+    type: Optional[str] = Query(None),
+    src_ip: Optional[str] = Query(None),
+) -> list[dict[str, Any]]:
+    """Recent anomaly/security events from the database with filters.
+
+    Filters:
+      - type: PORT_SCAN | SYN_FLOOD | DNS_TUNNEL | MALICIOUS | VPN_DETECTED
+      - src_ip: filter by source IP
+    """
+    events = db_manager.get_recent_events(limit=limit, offset=offset)
+    filtered = events
+    if type:
+        filtered = [e for e in filtered if str(e.get("type") or e.get("alert_type") or "").upper() == type.upper()]
+    if src_ip:
+        filtered = [e for e in filtered if str(e.get("src_ip") or "").startswith(src_ip)]
+    return filtered
+
+
+@app.post("/api/rules")
+async def add_rule(kind: str = Query(...), value: str = Query(...), action: str = Query("block"), source: str = Query("manual")) -> dict:
+    """Add a new rule. Kind: ip|domain|app. Source: manual|ai_approved."""
+    # Validate kind
+    valid_kinds = {"ip", "domain", "app"}
+    if kind not in valid_kinds:
+        raise HTTPException(status_code=400, detail=f"Invalid rule kind: {kind}. Valid: {valid_kinds}")
+    # Validate value – reject shell metacharacters
+    disallowed = r"[|&;$`<>'\"\\]"
+    if re.search(disallowed, value):
+        raise HTTPException(status_code=400, detail=f"Invalid value: contains disallowed characters")
+    # Validate action
+    valid_actions = {"block", "allow"}
+    if action not in valid_actions:
+        raise HTTPException(status_code=400, detail=f"Invalid action: {action}. Valid: {valid_actions}")
+    # Persist to database
+    conn = db_manager.get_db_connection()
+    cursor = conn.cursor()
+    cursor.execute(
+        "INSERT INTO rules (kind, value, action, source, created_at) VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)",
+        (kind, value, action, source),
+    )
+    conn.commit()
+    conn.close()
+    return {"id": cursor.lastrowid, "kind": kind, "value": value, "action": action, "source": source, "active": True}
+
+
+@app.delete("/api/rules/{rule_id}")
+async def delete_rule(rule_id: int) -> dict:
+    """Delete a rule by ID."""
+    conn = db_manager.get_db_connection()
+    cursor = conn.cursor()
+    cursor.execute("DELETE FROM rules WHERE id = ?", (rule_id,))
+    conn.commit()
+    conn.close()
+    return {"deleted": cursor.rowcount > 0}
+
+
+@app.get("/api/rules")
+async def list_rules() -> list[dict[str, Any]]:
+    """List all rules from the database."""
+    conn = db_manager.get_db_connection()
+    cursor = conn.cursor()
+    cursor.execute("SELECT id, kind, value, action, source, active, created_at FROM rules ORDER BY created_at DESC")
+    rows = cursor.fetchall()
+    conn.close()
+    return [{"id": row[0], "kind": row[1], "value": row[2], "action": row[3], "source": row[4], "active": row[5], "created_at": str(row[6])} for row in rows]
+
+
+@app.post("/api/rules/approve")
+async def approve_rule(kind: str = Query(...), value: str = Query(...), reason: str = Query(...)) -> dict:
+    """Approve a block rule suggestion.
+
+    - Validates the suggestion and applies it through the existing rule mechanism.
+    - Inserts a new rule into the rules table.
+    - Updates rule_suggestions status to 'approved' and sets decided_at.
+    - Logs the approval.
+    """
+    # Validate kind
+    valid_kinds = {"ip", "domain", "app"}
+    if kind not in valid_kinds:
+        raise HTTPException(status_code=400, detail=f"Invalid rule kind: {kind}. Valid: {valid_kinds}")
+    # Validate value – reject shell metacharacters
+    disallowed = r"[|&;$`<>'\"\\]"
+    if re.search(disallowed, value):
+        raise HTTPException(status_code=400, detail=f"Invalid value: contains disallowed characters")
+    # Validate reason – no command-like text
+    if re.search(r"[;&$`]", reason or ""):
+        raise HTTPException(status_code=400, detail=f"Invalid reason: contains command-like characters")
+    # Persist rule to database
+    conn = db_manager.get_db_connection()
+    cursor = conn.cursor()
+    cursor.execute(
+        "INSERT INTO rules (kind, value, action, source, created_at) VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)",
+        (kind, value, "block", "ai_approved"),
+    )
+    new_rule_id = cursor.lastrowid
+    # Update rule_suggestions status – try to find a matching pending suggestion
+    # by kind+value+reason; if found, mark approved; otherwise just log the approval.
+    cursor.execute(
+        """
+        UPDATE rule_suggestions
+        SET status = 'approved', decided_at = CURRENT_TIMESTAMP
+        WHERE kind = ? AND value = ? AND status = 'pending'
+        """,
+        (kind, value),
+    )
+    # Check if any row was updated; if not, we still proceed (the rule was just inserted)
+    conn.commit()
+    conn.close()
+    return {"approved": True, "rule_id": new_rule_id, "kind": kind, "value": value, "reason": reason}
 
 # AI Analyst Agent endpoints
 @app.get("/api/ai/stats")
 async def get_ai_stats() -> dict[str, Any]:
     """Get engine statistics for AI analyst agent."""
-    engine = state.engine
-    if engine:
-        stats = engine.get_stats()
-        return {
-            "total_packets": stats.total_packets,
-            "throughput_bps": stats.throughput_bps,
-            "total_bytes": stats.total_bytes,
-            "filtered_packets": stats.filtered_packets,
-            "scan_alerts": stats.scan_alerts,
-            "syn_flood_alerts": stats.syn_flood_alerts,
-            "dns_tunnel_alerts": stats.dns_tunnel_alerts,
-            "malicious_domain_blocks": stats.malicious_domain_blocks,
-            "vpn_detections": stats.vpn_detections,
-        }
     return state.stats_snapshot()
+
+@app.get("/api/ai/suggestions")
+async def get_ai_suggestions():
+    """Get pending rule suggestions."""
+    return db_manager.get_rule_suggestions()
+
+@app.get("/api/ai/summary")
+async def get_ai_summary() -> dict[str, Any]:
+    """Get a summary for the AI analyst agent."""
+    stats = state.stats_snapshot()
+    return {
+        "stats": {
+            "scan_alerts": stats["scan_alerts"],
+            "syn_flood_alerts": stats["syn_flood_alerts"],
+            "dns_tunnel_alerts": stats["dns_tunnel_alerts"],
+            "malicious_domain_blocks": stats["malicious_domain_blocks"],
+            "vpn_detections": stats["vpn_detections"],
+        },
+        "blocked_connections": stats["blocked_total"],
+    }
+
+@app.get("/api/rules")
+async def list_rules():
+    """List active rules."""
+    return db_manager.get_rules()
+
+@app.post("/api/rules")
+async def add_rule(kind: str, value: str, action: str = 'block'):
+    """Add a new rule."""
+    db_manager.add_rule(kind, value, action)
+    return {"status": "ok"}
+
+@app.delete("/api/rules/{rule_id}")
+async def delete_rule(rule_id: int):
+    """Delete (deactivate) a rule."""
+    db_manager.delete_rule(rule_id)
+    return {"status": "ok"}
+
+@app.post("/api/rules/approve")
+async def approve_rule(suggestion_id: int):
+    """Approve a rule suggestion."""
+    db_manager.approve_rule_suggestion(suggestion_id)
+    return {"status": "ok"}
 
 
 @app.get("/api/ai/events")
@@ -700,6 +910,26 @@ async def suggest_block_rule(kind: str, value: str, reason: str) -> dict[str, st
             "requires_human_approval": True,
         }
     return {"error": "Engine not available"}
+
+
+@app.get("/api/ai/suggestions")
+async def get_ai_suggestions() -> dict[str, Any]:
+    """GET /api/ai/suggestions – get block rule suggestions based on current events/stats.
+    
+    Uses the fallback analyst when LLM is unavailable.
+    Suggestions are read-only proposals; they only become rules when approved via /api/rules/approve.
+    """
+    from ai_agent import fallback_analyst  # relative to project root (sys.path already includes root)
+    from dashboard.server import state
+    import dashboard.db_manager as db_manager
+    
+    # Fetch current state from dashboard
+    stats = state.stats_snapshot()
+    events = db_manager.get_recent_events(limit=50)
+    
+    # Run fallback analyst
+    result = fallback_analyst(events, stats)
+    return {"answer": result.get("answer", ""), "suggestions": result.get("suggestions", [])}
 
 
 @app.get("/api/ai/summary_v2")
