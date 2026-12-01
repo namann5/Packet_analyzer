@@ -446,14 +446,57 @@ manual `cl src\\dpi_mt.cpp ...` example above builds the legacy file-processing
 program and does not enable `HAVE_LIBPCAP`; it cannot list interfaces or capture
 live traffic.
 
-From an x64 Native Tools Command Prompt, install Npcap and download the Npcap
-SDK, then configure and build the live-capture target:
+### Step 1 - Install the Npcap runtime
+
+1. Download Npcap from <https://npcap.com/#download>.
+2. Run the installer **as Administrator**.
+3. Leave **"Install Npcap in WinPcap API-compatible Mode"** enabled if any of
+   your tools expect `wpcap.dll`.
+4. Reboot if the installer asks you to.
+
+### Step 2 - Install the Npcap SDK
+
+1. Download the Npcap SDK ZIP from the same page.
+2. Extract it to a path with no spaces, for example `C:\dev\npcap-sdk`.
+3. Confirm these files exist:
+   - `C:\dev\npcap-sdk\Include\pcap.h`
+   - `C:\dev\npcap-sdk\Lib\x64\wpcap.lib`
+   - `C:\dev\npcap-sdk\Lib\x64\Packet.lib`
+
+### Step 3 - Configure and build
+
+From an **x64 Native Tools Command Prompt for VS 2022** in the repo root:
 
 ```cmd
-meson setup build -Dtests=true -Dlive_capture=true -Dnpcap_sdk=C:\\dev\\npcap-sdk
-meson compile -C build
-build\\dpi_engine.exe -l
+meson setup build-live -Dtests=true -Dlive_capture=true -Dnpcap_sdk=C:\dev\npcap-sdk
+meson compile -C build-live
+build-live\dpi_engine.exe -l
 ```
+
+If you already have a build directory, reconfigure it instead of creating a new
+one:
+
+```cmd
+meson setup --reconfigure build -Dlive_capture=true -Dnpcap_sdk=C:\dev\npcap-sdk
+meson compile -C build
+```
+
+`-Dlive_capture=true` now fails configuration with an actionable error if the
+SDK headers or `wpcap.lib`/`Packet.lib` are missing. It no longer silently
+builds without capture support.
+
+### Step 4 - Run as Administrator
+
+Npcap restricts adapter access to Administrators. Open PowerShell or Command
+Prompt **as Administrator**, then run:
+
+```cmd
+build-live\dpi_engine.exe -l
+build-live\dpi_engine.exe -i "\Device\NPF_{...}" --duration 30 -o live.pcap
+```
+
+Without Administrator rights, interface enumeration or capture will fail even
+when the build is correct.
 
 Live capture reuses the exact file pipeline; only the packet source changes
 (LiveCapture -> same queue -> LoadBalancer -> FastPath). No sudo is needed on
@@ -466,3 +509,4 @@ Windows once the Npcap driver is installed.
   mirrored/SPAN port or a shared network segment.
 - Snaplen is 65535. The kernel/BPF capture buffer defaults to 2 MiB (pcap_set_buffer_size); raise it with `--pcap-buffer MiB` if the report's CAPTURE STATISTICS show drops under load. The report surfaces pcap_stats() (Received / Dropped / If-Dropped / Buffer Drop Rate) - the benchmark angle for showing the multi-threaded pipeline keeps capture drops near zero.
 - Graceful shutdown: Ctrl+C sets a stop flag (no pcap_breakloop needed - capture is non-blocking polling); `--duration <sec>` auto-stops for scripts/benchmarks.
+

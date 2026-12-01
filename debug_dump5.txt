@@ -1,0 +1,24 @@
+
+  tr.classList.add('selected');
+
+  document.getElementById('inspector-pkt-info').textContent =
+    `${p.protocol} · ${p.src_ip}:${p.src_port} → ${p.dst_ip}:${p.dst_port} · ${p.size} Bytes`;
+
+  renderProtocolDissection(p);
+  renderHexDump(p);
+}
+
+function renderProtocolDissection(p) {
+  const tree = document.getElementById('proto-tree');
+  const isUdp = p.protocol === 'UDP';
+  const protoNum = isUdp ? 17 : (p.protocol === 'ICMP' ? 1 : 6);
+
+  const layers = [
+    {
+      title: `Ethernet II, Src: Network Interface, Dst: Local Gateway`,
+      fields: [
+        ['Frame Length', `${p.size} bytes (${p.size * 8} bits)`],
+        ['EtherType', 'IPv4 (0x0800)']
+      ]
+    },
+ 

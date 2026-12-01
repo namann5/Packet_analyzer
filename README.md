@@ -1039,6 +1039,27 @@ uvicorn dashboard.server:app --host 127.0.0.1 --port 8000
 
 Then open `http://localhost:8000` in your web browser.
 
+#### Dashboard security and environment variables
+
+The dashboard binds to `127.0.0.1` by default. Keep it local unless you put it
+behind a hardened reverse proxy. Copy `.env.example` to `.env` and set only the
+values you need. The `.env` file is ignored by git.
+
+| Variable | Purpose | Default |
+|---|---|---|
+| `DASH_API_TOKEN` | Require `X-API-Token` (or `Authorization: Bearer`) on rule-changing endpoints | unset (no auth) |
+| `DASH_CORS_ORIGINS` | Comma-separated allowed browser origins | localhost origins |
+| `LLM_PROVIDER` | `groq` or `ollama` | `groq` |
+| `LLM_MODEL` | Provider model id override | provider default |
+| `GROQ_API_KEY` | Groq API key (never commit) | unset |
+| `GROQ_MODEL` | Groq model id if `LLM_MODEL` is unset | `llama-3.1-8b-instant` |
+| `OLLAMA_BASE_URL` | Ollama OpenAI-compatible base URL | `http://localhost:11434/v1` |
+| `OLLAMA_MODEL` | Ollama model id if `LLM_MODEL` is unset | `llama3.1` |
+
+When `DASH_API_TOKEN` is set, rule mutations such as `POST /api/rules`,
+`DELETE /api/rules/{id}`, and `POST /api/rules/approve` require the token.
+Read-only endpoints remain open on localhost.
+
 3. **Stream live traffic or PCAP replay from C++ Engine to Dashboard:**
 ```bash
 # Stream stats during file replay:
@@ -1050,8 +1071,52 @@ build/dpi_engine -i eth0 -o live.pcap --rules rules.json --export-stats 9000
 
 4. **Run Dashboard test suite:**
 ```bash
-pytest dashboard/test_dashboard.py
+pytest dashboard/test_dashboard.py dashboard/test_api_fixes.py
 ```
+
+### AI Analyst Agent
+
+`ai_agent.py` exposes `/api/ai/ask` and read-only AI endpoints. It uses Groq by
+default and falls back to a deterministic Python analyst when the LLM is
+unavailable. The health endpoint reports the real provider/model and whether the
+LLM is reachable instead of always returning healthy.
+
+```bash
+# Groq (default)
+set GROQ_API_KEY=...
+set LLM_MODEL=llama-3.1-8b-instant
+
+# Local Ollama
+set LLM_PROVIDER=ollama
+set LLM_MODEL=llama3.1
+```
+
+If the configured Groq model is not available to the key, `/api/ai/health`
+returns `degraded` with the available Llama model names. The agent never applies
+a rule automatically: AI suggestions are stored as pending suggestions and need
+explicit human approval.
+
+### Windows live capture (Npcap)
+
+Live capture requires the Npcap runtime and the Npcap SDK. The Meson build fails
+fast when `-Dlive_capture=true` is requested without the SDK instead of silently
+building without capture support.
+
+```powershell
+# Install Npcap runtime (with "WinPcap API-compatible mode" during install)
+# Download the Npcap SDK and extract it, for example to C:\dev\npcap-sdk
+
+# In an x64 Native Tools Command Prompt, from the repo root:
+meson setup build-live -Dtests=true -Dlive_capture=true -Dnpcap_sdk=C:\dev\npcap-sdk
+meson compile -C build-live
+
+# Run as Administrator so Npcap can open the adapter:
+build-live\dpi_engine.exe -i "\Device\NPF_{...}" --duration 30 -o live.pcap
+```
+
+If you already configured a build directory, reconfigure it with
+`meson setup --reconfigure build -Dlive_capture=true -Dnpcap_sdk=C:\dev\npcap-sdk`.
+See `WINDOWS_SETUP.md` for the complete step-by-step version.
 
 ### Creating Test Data
 
@@ -1167,6 +1232,19 @@ python3 generate_test_pcap.py   # creates test_dpi.pcap with sample traffic
 5. **Add Persistent Rules**
    - Save rules to file
    - Load on startup
+
+### Phase 3 - planned, not implemented
+
+Machine learning is **not implemented** in this codebase. There is no trained
+classifier, anomaly model, or ML runtime in the build. Phase 3 is planned work:
+
+- Optional flow-feature export and offline model training.
+- A documented inference interface behind the existing engine/dashboard.
+- Evaluation against the current rule-based detectors before any claim of ML
+  accuracy.
+
+Until then, the project should be described as rule-based DPI plus statistical
+anomaly detection, not as a machine-learning system.
 
 ---
 

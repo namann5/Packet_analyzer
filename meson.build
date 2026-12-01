@@ -56,36 +56,45 @@ thread_dep = dependency('threads')
 
 # ---------------------------------------------------------------------------
 # Optional: libpcap for live capture (Track A). Enabled via -Dlive_capture=true
-# ---------------------------------------------------------------------------
-# NOTE: do NOT put a bare disabler() into a target's dependencies - meson
-# silently drops the entire target (and its tests) when a dependency is a
-# disabler. Only append pcap_dep when libpcap is actually available.
 live_capture = get_option('live_capture')
+pcap_dep = disabler()
 pcap_deps = []
 pcap_include_dirs = []
 if live_capture
   npcap_sdk = get_option('npcap_sdk')
+  if npcap_sdk == '' and host_machine.system() == 'windows'
+    npcap_sdk = run_command(
+      'python', '-c', 'import os; print(os.environ.get("NPcapSDK", ""))', check: false
+    ).stdout().strip()
+  endif
   if npcap_sdk != '' and host_machine.system() == 'windows'
-    add_project_arguments('-DHAVE_LIBPCAP', language: 'cpp')
     sdk_lib_dir = npcap_sdk / 'Lib' / (host_machine.cpu_family() == 'x86_64' ? 'x64' : 'x86')
-    pcap_deps += [
-      meson.get_compiler('cpp').find_library('wpcap', required: true, dirs: sdk_lib_dir),
-      meson.get_compiler('cpp').find_library('ws2_32', required: true),
-    ]
-    pcap_include_dirs += include_directories(npcap_sdk / 'Include')
+    cpp = meson.get_compiler('cpp')
+    packet_lib = cpp.find_library('Packet', dirs: [sdk_lib_dir], required: false)
+    wpcap_lib = cpp.find_library('wpcap', dirs: [sdk_lib_dir], required: false)
+    if packet_lib.found() and wpcap_lib.found()
+      add_project_arguments('-DHAVE_LIBPCAP', language: 'cpp')
+      pcap_dep = declare_dependency(
+        dependencies: [packet_lib, wpcap_lib],
+        include_directories: include_directories(npcap_sdk / 'Include'),
+      )
+      pcap_deps = [pcap_dep]
+      pcap_include_dirs += include_directories(npcap_sdk / 'Include')
+    else
+      error('live_capture=true but Npcap SDK libraries were not found in ' + npcap_sdk + '. Install Npcap runtime + SDK, set NPcapSDK (or -Dnpcap_sdk=...), then reconfigure with `meson setup --reconfigure <builddir>`.')
+    endif
   else
-    pcap_dep = dependency('libpcap', required: false)
+    pcap_dep = dependency('libpcap', required: host_machine.system() != 'windows')
+    if not pcap_dep.found() and host_machine.system() == 'windows'
+      error('live_capture=true but libpcap/Npcap SDK was not found. Install Npcap runtime + SDK, set NPcapSDK or pass -Dnpcap_sdk=<path>, then reconfigure with `meson setup --reconfigure <builddir>`.')
+    endif
     if pcap_dep.found()
       add_project_arguments('-DHAVE_LIBPCAP', language: 'cpp')
-      pcap_deps += pcap_dep
-    else
-      warning('libpcap not found - building without live capture support')
-      message('Install libpcap (Linux: libpcap-dev, Windows: Npcap SDK) to enable live capture')
+      pcap_deps = [pcap_dep]
     endif
   endif
 endif
 
-# Optional Windows platform dependencies (urlmon)
 win_deps = []
 if host_machine.system() == 'windows'
   win_deps += meson.get_compiler('cpp').find_library('urlmon', required: false)
@@ -165,15 +174,38 @@ if get_option('tests')
     timeout: 30,
   )
 
-  test(
-    'rules_cli_persistence',
-    dpi_cli,
-    args: [
-      'add-rule', '--type', 'domain', '--value', '*.example.com',
-      '--store', meson.current_build_dir() / 'rules_test.json',
-    ],
-    timeout: 15,
-  )
+  py_mod = import('python')
+  py_inst = py_mod.find_installation('python3', required: false)
+  if not py_inst.found()
+    py_inst = py_mod.find_installation('python', required: false)
+  endif
+  if py_inst.found()
+    r = run_command(py_inst, '-c', 'import pytest', check: false)
+    if r.returncode() == 0
+      test(
+        'dashboard_tests',
+        py_inst,
+        args: [
+          '-m', 'pytest',
+          meson.current_source_dir() / 'dashboard' / 'test_dashboard.py',
+        ],
+        workdir: meson.current_source_dir(),
+        timeout: 30,
+      )
+    endif
+    test(
+      'rules_cli_persistence',
+      py_inst,
+      args: [
+        meson.current_source_dir() / 'tests' / 'test_rules_cli_persistence.py',
+        dpi_cli,
+        dpi_engine,
+        meson.current_source_dir() / 'test_dpi.pcap',
+      ],
+      workdir: meson.current_source_dir(),
+      timeout: 30,
+    )
+  endif
 
   test(
     'track_b_unit_tests',
@@ -210,6 +242,7 @@ if get_option('tests')
           '-m', 'pytest',
           meson.current_source_dir() / 'dashboard' / 'test_dashboard.py',
         ],
+        workdir: meson.current_source_dir(),
         timeout: 30,
       )
     endif

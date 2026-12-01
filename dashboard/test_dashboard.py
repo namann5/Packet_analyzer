@@ -30,8 +30,12 @@ from dashboard.server import (
 
 
 @pytest.fixture(autouse=True)
-def reset_state():
-    """Reset global dashboard state and database before each test."""
+def reset_state(tmp_path, monkeypatch):
+    """Reset global dashboard state and isolate database before each test."""
+    import dashboard.db_manager as db_manager
+
+    monkeypatch.setattr(db_manager, "DB_PATH", tmp_path / "test_dashboard.db")
+    db_manager.init_db()
     state.total_packets = 0
     state.total_bytes = 0
     state.throughput_bps = 0.0

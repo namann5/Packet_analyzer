@@ -1,0 +1,25 @@
+renderProtocolDissection(p);
+  renderHexDump(p);
+}
+
+function renderProtocolDissection(p) {
+  const tree = document.getElementById('proto-tree');
+  const isUdp = p.protocol === 'UDP';
+  const protoNum = isUdp ? 17 : (p.protocol === 'ICMP' ? 1 : 6);
+
+  const layers = [
+    {
+      title: `Ethernet II, Src: Network Interface, Dst: Local Gateway`,
+      fields: [
+        ['Frame Length', `${p.size} bytes (${p.size * 8} bits)`],
+        ['EtherType', 'IPv4 (0x0800)']
+      ]
+    },
+    {
+      title: `Internet Protocol Version 4, Src: ${p.src_ip}, Dst: ${p.dst_ip}`,
+      fields: [
+        ['Version', '4'],
+        ['Header Length', '20 bytes (5)'],
+        ['Total Length', `${p.size} bytes`],
+        ['Protocol', `${p.protocol} (${protoNum})`],
+        ['Source Address'
