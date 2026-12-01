@@ -15,7 +15,7 @@
 | A | Automated tests (Meson) | PASS | `meson test -C build-final --print-errorlogs` → 6/6 OK |
 | A | Automated tests (pytest) | PASS | `pytest dashboard -q` → 44 passed, 1 warning |
 | A | Static checks | PASS | `pip check` clean; C4828/C4267/C4244/C4996 gone; minor C4189/C4100 remain in `sni_extractor.cpp` |
-| A | CI workflow validation | PARTIAL | Remote CI run inspected; local fix applied; GitHub green cannot be confirmed for unpushed commits |
+| A | CI workflow validation | PASS | PR #30 run `46699291628` green on commit `04206c6`: all 5 CI jobs SUCCESS |
 | B | Engine core (PCAP, SNI, Apps) | PASS | 77 pkts → 43 conns, 5738 bytes; output PCAP lossless |
 | B | Blocking by IP/domain/app | PASS | drops match output-PCAP reduction exactly: IP 5/72, app 1/76, domain 1/76 |
 | B | Thread-safety / concurrency | PASS | LB×FP 1/1,2/2,4/4,8/8 × 3 runs → identical 77/43/0, exit 0 |
@@ -46,7 +46,7 @@
 | I | Prompt injection / safety | PARTIAL | mocked LLM injection creates no active rule; real LLM blocked |
 | J | ML model functionality | NOT IMPLEMENTED | no ML artifacts; README now says Phase 3 planned only |
 | K | Injection/auth/CORS/secrets | PASS | token guard on rule mutations, localhost CORS, 422 for bad limits, no 500s |
-| K | Secret scan | PASS | no `sk-…` secret in git history; `.env` ignored; `.env.example` retained |
+| K | Secret scan | PARTIAL | PR history clean; a `gsk_` key was committed on local `main` (`dc05ec8`) and removed forward in `b0916f3`; rotate the key |
 | K | License / attribution | PASS | MIT `LICENSE` added per owner decision |
 | L | README/setup docs | PASS | Npcap SDK, AI/env, dashboard bind, and Phase 3 ML wording documented |
 | L | End-to-end workflow | PARTIAL | both `run_workflows.sh` workflows and engine→IPC path pass; browser/LLM E2E still blocked |
@@ -181,7 +181,11 @@ injection-like suggestion; no active rule is created.
 ### Fix 4 — security/hygiene (Phase K)
 
 - `.gitignore` contains `.env`, `.env.*` with `!.env.example`; `.env.example` added.
-- `git log --all --oneline -- .env` → no output; `git log --all -p | Select-String 'sk-[A-Za-z0-9]{20,}'` → no output.
+- `git log --all --oneline -- .env` → no output; `git log --all -p | Select-String 'sk-[A-Za-z0-9]{20,}|gsk_[A-Za-z0-9]{20,}'`
+  found no secret in the PR branch history, but did find a real `gsk_` key in
+  local `main` commit `dc05ec8`. History was not rewritten; a forward fix
+  (`b0916f3`, local `main` only) replaced it with `your_groq_key_here`. The key
+  must be rotated by the owner. The PR head `04206c6` already uses the placeholder.
 - MIT `LICENSE` added (owner-selected).
 - Dashboard launcher binds `127.0.0.1` by default (`DASH_HOST` override); CORS defaults to localhost origins.
   Verified with `python dashboard/server.py`: `/health` → 200 and log shows
@@ -269,7 +273,8 @@ after both probes.
 | C++ warnings | C4828/C4267/C4244/C4996 | none of those four | clean compile logs |
 | capture_sessions / FK | 0 rows, FK off | session created/ended, FK on, rows linked | `e2e_session.py`, pytest |
 | `.env` / LICENSE | missing | ignored + template + MIT LICENSE | git log/status |
-| Dashboard import in CI | `ModuleNotFoundError` | `pytest dashboard -q` 44 passed locally | `dashboard/__init__.py` |
+| Dashboard import in CI | `ModuleNotFoundError` | PR #30 all 5 CI jobs green | run `46699291628` |
+| `.env.example` API key | real `gsk_` key in local `main` `dc05ec8` | placeholder in PR head; forward fix `b0916f3` on local `main`; rotation still required | redacted diff, `b0916f3` |
 | Real LLM / injection | blocked | still blocked (no accessible chat model) | Groq `/models`, health |
 
 ## 7. Remaining / Blocked
@@ -282,13 +287,16 @@ after both probes.
 | URLhaus online fetch | PARTIAL | network access to `urlhaus.abuse.ch` |
 | ML detection | NOT IMPLEMENTED | planned for Phase 3 only; README reworded |
 | Maintainer hygiene | Open | tracked root scratch scripts/pcaps remain in repo |
-| CI green on GitHub | Cannot check | commits are local (6 ahead of `origin/main`); no push performed |
+| Rotate leaked local key | Open | owner must rotate the `gsk_` key committed in local `main` `dc05ec8` |
 
-**CI evidence**: `gh run view 46599507784` (latest remote run, commit `6f2e1ba`)
-shows all build jobs green but `Dashboard (Python)` failed at collection with
-`ModuleNotFoundError: No module named 'dashboard.db_manager'`. The local
-`dashboard/__init__.py` fix makes `pytest dashboard -q` pass locally; the remote
-status for the fixed commits cannot be confirmed until they are pushed.
+**CI evidence**: PR #30 (`verification-clean` → `main`,
+https://github.com/namann5/Packet_analyzer/pull/30) ran CI at commit `04206c6`
+in run `46699291628`. `gh run view 46699291628` reports `conclusion: success`
+with all five jobs green: `Dashboard (Python)`, `Build (Linux)`,
+`Build (Linux, live capture)`, `Build (macOS)`, and `Build (Windows)`. The old
+failed run `46599507784` on `6f2e1ba` (`Dashboard (Python)` collection error,
+`No module named 'dashboard.db_manager'`) remains the baseline failure that the
+`dashboard/__init__.py` fix resolved.
 
 ## 8. Honest Evaluation Notes
 
@@ -297,6 +305,9 @@ status for the fixed commits cannot be confirmed until they are pushed.
 - `PASS` is not claimed for real LLM behavior, browser UI, or Ctrl+C capture.
 - The two E2E workflows were executed against a real local HTTP server, not just
   TestClient; the DB was restored afterward so no tracked data was altered.
-- No secret was found in git history and no history was rewritten.
-- CI status is reported from the actual GitHub run; green status for the new
-  commits is explicitly unverified because they were not pushed.
+- The PR branch history contains no `sk-`/`gsk_` secret. A real Groq key was
+  committed on local `main` in `dc05ec8`; it was removed in a forward commit
+  (`b0916f3`) without rewriting history, but it must be rotated. This disclosure
+  replaces the earlier claim that no secret existed in any history.
+- CI green is confirmed from the actual GitHub run `46699291628` for PR head
+  `04206c6`; no merge was performed.
