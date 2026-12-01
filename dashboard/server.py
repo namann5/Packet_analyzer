@@ -22,11 +22,19 @@ import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Optional
+
+if __name__ == "__main__":
+    import sys
+
+    # Direct execution puts dashboard/ on sys.path; root-level ai_agent needs
+    # the repository root as well.
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from xml.sax.saxutils import escape as xml_escape
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect, HTTPException, Query
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
+from fastapi.middleware.cors import CORSMiddleware
 
 from ai_agent import router as ai_router
 import dashboard.db_manager as db_manager
@@ -127,56 +135,64 @@ class DashboardState:
         kind = event.get("event")
 
         # Persist events to database for persistence requirements
+        db_session_id = _engine_session_id or 1
         if kind in ("anomaly", "security_alert"):
             conn = db_manager.get_db_connection()
-            cursor = conn.cursor()
-            
-            # Handle potential string or dict 'detail'
-            detail = event.get("detail", {})
-            if isinstance(detail, str):
-                src_ip = event.get("five_tuple", {}).get("src_ip", "")
-            else:
-                src_ip = detail.get("src_ip", event.get("five_tuple", {}).get("src_ip", ""))
-                
-            cursor.execute(
-                "INSERT INTO security_events (session_id, type, src_ip, severity, details_json) VALUES (?, ?, ?, ?, ?)",
-                (1,  # Default session id for now
-                 str(event.get("type") or event.get("alert_type") or "UNKNOWN"),
-                 str(src_ip),
-                 "INFO", # Default severity
-                 json.dumps(event))
-            )
-            conn.commit()
-            conn.close()
+            try:
+                cursor = conn.cursor()
+                detail = event.get("detail", {})
+                if isinstance(detail, str):
+                    src_ip = event.get("five_tuple", {}).get("src_ip", "")
+                else:
+                    src_ip = detail.get("src_ip", event.get("five_tuple", {}).get("src_ip", ""))
+                cursor.execute(
+                    "INSERT INTO security_events (session_id, type, src_ip, severity, details_json) VALUES (?, ?, ?, ?, ?)",
+                    (
+                        db_session_id,
+                        str(event.get("type") or event.get("alert_type") or "UNKNOWN"),
+                        str(src_ip),
+                        "INFO",
+                        json.dumps(event),
+                    ),
+                )
+                conn.commit()
+            finally:
+                conn.close()
 
         if kind == "app_classified":
-            # Persist flow to database
             conn = db_manager.get_db_connection()
-            cursor = conn.cursor()
-            tuple_data = event.get("five_tuple", {})
-            cursor.execute(
-                "INSERT INTO flows (session_id, src_ip, dst_ip, src_port, dst_port, protocol, app, bytes, packets, blocked) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (1,
-                 str(tuple_data.get("src_ip", "")),
-                 str(tuple_data.get("dst_ip", "")),
-                 int(tuple_data.get("src_port", 0)),
-                 int(tuple_data.get("dst_port", 0)),
-                 str(tuple_data.get("proto", "")),
-                 str(event.get("app", "")),
-                 int(event.get("bytes", DEFAULT_PACKET_BYTES) if isinstance(event.get("bytes"), int) else DEFAULT_PACKET_BYTES),
-                 1,
-                 int(event.get("blocked", False)))
-            )
-            flow_id = cursor.lastrowid
-            
-            if event.get("blocked"):
+            try:
+                cursor = conn.cursor()
+                tuple_data = event.get("five_tuple", {})
+                bval = event.get("bytes", DEFAULT_PACKET_BYTES)
+                try:
+                    bval = int(bval)
+                except Exception:
+                    bval = DEFAULT_PACKET_BYTES
                 cursor.execute(
-                    "INSERT INTO blocked_flows (flow_id, reason) VALUES (?, ?)",
-                    (flow_id, str(event.get("reason", "OTHER")))
+                    "INSERT INTO flows (session_id, src_ip, dst_ip, src_port, dst_port, protocol, app, bytes, packets, blocked) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        db_session_id,
+                        str(tuple_data.get("src_ip", "")),
+                        str(tuple_data.get("dst_ip", "")),
+                        int(tuple_data.get("src_port", 0) or 0),
+                        int(tuple_data.get("dst_port", 0) or 0),
+                        str(tuple_data.get("proto", "")),
+                        str(event.get("app", "")),
+                        bval,
+                        1,
+                        int(bool(event.get("blocked", False))),
+                    ),
                 )
-            
-            conn.commit()
-            conn.close()
+                flow_id = cursor.lastrowid
+                if event.get("blocked"):
+                    cursor.execute(
+                        "INSERT INTO blocked_flows (flow_id, reason) VALUES (?, ?)",
+                        (flow_id, str(event.get("reason", "OTHER"))),
+                    )
+                conn.commit()
+            finally:
+                conn.close()
 
         # Update in-memory state for UI/live updates
         # Consume engine's aggregate byte statistics if provided (§4.3)
@@ -399,6 +415,7 @@ def _maybe_security_alert() -> dict | None:
 # ---------------------------------------------------------------------------
 
 _active_engine_conns: set[asyncio.StreamWriter] = set()
+_engine_session_id: int | None = None
 _ipc_server: asyncio.AbstractServer | None = None
 _supervised_processes: set[Any] = set()
 _start_time: float = time.monotonic()
@@ -449,9 +466,15 @@ async def shutdown_ipc_and_children() -> None:
 
 async def handle_engine_connection(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
     """Handles an incoming connection from the C++ DPI engine."""
+    global _engine_session_id
     peer = writer.get_extra_info("peername")
     print(f"[ipc] C++ engine connected from {peer}")
     _active_engine_conns.add(writer)
+    if _engine_session_id is None:
+        try:
+            _engine_session_id = db_manager.create_capture_session(source="ipc", interface=str(peer))
+        except Exception as exc:
+            print(f"[ipc] warning: failed to create capture session: {exc}")
     buf = b""
     try:
         while True:
@@ -490,6 +513,13 @@ async def handle_engine_connection(reader: asyncio.StreamReader, writer: asyncio
             await writer.wait_closed()
         except Exception:
             pass
+        if not _active_engine_conns and _engine_session_id is not None:
+            try:
+                snap = state.stats_snapshot()
+                db_manager.end_capture_session(_engine_session_id, packets=int(snap.get("total_packets", 0)), dropped=int(snap.get("blocked_total", 0)))
+            except Exception as exc:
+                print(f"[ipc] warning: failed to end capture session: {exc}")
+            _engine_session_id = None
         print(f"[ipc] C++ engine disconnected from {peer}.")
 
 
@@ -612,6 +642,15 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Packet Analyzer Dashboard", lifespan=lifespan)
+
+_cors_origins = [o.strip() for o in os.getenv("DASH_CORS_ORIGINS", "http://127.0.0.1:8000,http://localhost:8000,http://127.0.0.1:5173,http://localhost:5173").split(",") if o.strip()]
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=_cors_origins,
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
+    allow_headers=["*"],
+)
 app.include_router(ai_router)
 
 # Serve frontend static files
@@ -648,341 +687,267 @@ async def get_stats() -> dict:
 
 
 @app.get("/api/connections")
-async def get_connections(limit: int = 50, offset: int = 0) -> list[dict[str, Any]]:
+async def get_connections(limit: int = Query(50, ge=1, le=500), offset: int = Query(0, ge=0)) -> list[dict[str, Any]]:
     """Most recent classified connections (from database)."""
     return db_manager.get_recent_flows(limit=limit, offset=offset)
 
 
 @app.get("/api/blocked")
-async def get_blocked(limit: int = 50, offset: int = 0) -> list[dict[str, Any]]:
+async def get_blocked(limit: int = Query(50, ge=1, le=500), offset: int = Query(0, ge=0)) -> list[dict[str, Any]]:
     """Only the blocked connections (from database)."""
     return db_manager.get_blocked_flows(limit=limit, offset=offset)
 
 
 @app.get("/api/events")
 async def get_events(
-    limit: int = Query(50, ge=1, le=100),
+    limit: int = Query(50, ge=1, le=500),
     offset: int = Query(0, ge=0),
     type: Optional[str] = Query(None),
     src_ip: Optional[str] = Query(None),
 ) -> list[dict[str, Any]]:
-    """Recent anomaly/security events from the database with filters.
+    """Recent anomaly/security events from the database with filters."""
+    return db_manager.get_recent_events(limit=limit, offset=offset, event_type=type, src_ip=src_ip)
 
-    Filters:
-      - type: PORT_SCAN | SYN_FLOOD | DNS_TUNNEL | MALICIOUS | VPN_DETECTED
-      - src_ip: filter by source IP
-    """
-    events = db_manager.get_recent_events(limit=limit, offset=offset)
-    filtered = events
-    if type:
-        filtered = [e for e in filtered if str(e.get("type") or e.get("alert_type") or "").upper() == type.upper()]
-    if src_ip:
-        filtered = [e for e in filtered if str(e.get("src_ip") or "").startswith(src_ip)]
-    return filtered
+
+VALID_RULE_KINDS = {"ip", "domain", "app"}
+VALID_RULE_ACTIONS = {"block", "allow"}
+DISALLOWED_VALUE_RE = re.compile(r"[|&;$`<>'\"\\]")
+
+
+def _require_rule_auth(request: Request) -> None:
+    token = os.getenv("DASH_API_TOKEN", "").strip()
+    if not token:
+        return
+    provided = request.headers.get("x-api-token", "").strip()
+    auth = request.headers.get("authorization", "")
+    if auth.lower().startswith("bearer "):
+        provided = provided or auth[7:].strip()
+    if provided != token:
+        raise HTTPException(status_code=401, detail="Unauthorized")
+
+
+def _validate_rule(kind: str, value: str, action: str = "block") -> tuple[str, str, str]:
+    kind = (kind or "").strip().lower()
+    value = (value or "").strip()
+    action = (action or "").strip().lower()
+    if kind not in VALID_RULE_KINDS:
+        raise HTTPException(status_code=400, detail=f"Invalid rule kind: {kind}. Valid: {sorted(VALID_RULE_KINDS)}")
+    if not value:
+        raise HTTPException(status_code=400, detail="Rule value is required")
+    if DISALLOWED_VALUE_RE.search(value):
+        raise HTTPException(status_code=400, detail="Invalid value: contains disallowed characters")
+    if action not in VALID_RULE_ACTIONS:
+        raise HTTPException(status_code=400, detail=f"Invalid action: {action}. Valid: {sorted(VALID_RULE_ACTIONS)}")
+    return kind, value, action
 
 
 @app.post("/api/rules")
-async def add_rule(kind: str = Query(...), value: str = Query(...), action: str = Query("block"), source: str = Query("manual")) -> dict:
-    """Add a new rule. Kind: ip|domain|app. Source: manual|ai_approved."""
-    # Validate kind
-    valid_kinds = {"ip", "domain", "app"}
-    if kind not in valid_kinds:
-        raise HTTPException(status_code=400, detail=f"Invalid rule kind: {kind}. Valid: {valid_kinds}")
-    # Validate value – reject shell metacharacters
-    disallowed = r"[|&;$`<>'\"\\]"
-    if re.search(disallowed, value):
-        raise HTTPException(status_code=400, detail=f"Invalid value: contains disallowed characters")
-    # Validate action
-    valid_actions = {"block", "allow"}
-    if action not in valid_actions:
-        raise HTTPException(status_code=400, detail=f"Invalid action: {action}. Valid: {valid_actions}")
-    # Persist to database
-    conn = db_manager.get_db_connection()
-    cursor = conn.cursor()
-    cursor.execute(
-        "INSERT INTO rules (kind, value, action, source, created_at) VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)",
-        (kind, value, action, source),
-    )
-    conn.commit()
-    conn.close()
-    return {"id": cursor.lastrowid, "kind": kind, "value": value, "action": action, "source": source, "active": True}
+async def add_rule(request: Request, kind: str = Query(...), value: str = Query(...), action: str = Query("block"), source: str = Query("manual")) -> dict[str, Any]:
+    """Add a new rule. Kind: ip|domain|app. Action: block|allow."""
+    _require_rule_auth(request)
+    kind, value, action = _validate_rule(kind, value, action)
+    source = (source or "manual").strip() or "manual"
+    if DISALLOWED_VALUE_RE.search(source):
+        raise HTTPException(status_code=400, detail="Invalid source: contains disallowed characters")
+    return db_manager.add_rule(kind, value, action, source)
 
 
 @app.delete("/api/rules/{rule_id}")
-async def delete_rule(rule_id: int) -> dict:
-    """Delete a rule by ID."""
-    conn = db_manager.get_db_connection()
-    cursor = conn.cursor()
-    cursor.execute("DELETE FROM rules WHERE id = ?", (rule_id,))
-    conn.commit()
-    conn.close()
-    return {"deleted": cursor.rowcount > 0}
+async def delete_rule(rule_id: int, request: Request) -> dict[str, Any]:
+    """Delete (deactivate) a rule by ID."""
+    _require_rule_auth(request)
+    return {"deleted": db_manager.delete_rule(rule_id)}
 
 
 @app.get("/api/rules")
 async def list_rules() -> list[dict[str, Any]]:
-    """List all rules from the database."""
-    conn = db_manager.get_db_connection()
-    cursor = conn.cursor()
-    cursor.execute("SELECT id, kind, value, action, source, active, created_at FROM rules ORDER BY created_at DESC")
-    rows = cursor.fetchall()
-    conn.close()
-    return [{"id": row[0], "kind": row[1], "value": row[2], "action": row[3], "source": row[4], "active": row[5], "created_at": str(row[6])} for row in rows]
-
-
-@app.post("/api/rules/approve")
-async def approve_rule(kind: str = Query(...), value: str = Query(...), reason: str = Query(...)) -> dict:
-    """Approve a block rule suggestion.
-
-    - Validates the suggestion and applies it through the existing rule mechanism.
-    - Inserts a new rule into the rules table.
-    - Updates rule_suggestions status to 'approved' and sets decided_at.
-    - Logs the approval.
-    """
-    # Validate kind
-    valid_kinds = {"ip", "domain", "app"}
-    if kind not in valid_kinds:
-        raise HTTPException(status_code=400, detail=f"Invalid rule kind: {kind}. Valid: {valid_kinds}")
-    # Validate value – reject shell metacharacters
-    disallowed = r"[|&;$`<>'\"\\]"
-    if re.search(disallowed, value):
-        raise HTTPException(status_code=400, detail=f"Invalid value: contains disallowed characters")
-    # Validate reason – no command-like text
-    if re.search(r"[;&$`]", reason or ""):
-        raise HTTPException(status_code=400, detail=f"Invalid reason: contains command-like characters")
-    # Persist rule to database
-    conn = db_manager.get_db_connection()
-    cursor = conn.cursor()
-    cursor.execute(
-        "INSERT INTO rules (kind, value, action, source, created_at) VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)",
-        (kind, value, "block", "ai_approved"),
-    )
-    new_rule_id = cursor.lastrowid
-    # Update rule_suggestions status – try to find a matching pending suggestion
-    # by kind+value+reason; if found, mark approved; otherwise just log the approval.
-    cursor.execute(
-        """
-        UPDATE rule_suggestions
-        SET status = 'approved', decided_at = CURRENT_TIMESTAMP
-        WHERE kind = ? AND value = ? AND status = 'pending'
-        """,
-        (kind, value),
-    )
-    # Check if any row was updated; if not, we still proceed (the rule was just inserted)
-    conn.commit()
-    conn.close()
-    return {"approved": True, "rule_id": new_rule_id, "kind": kind, "value": value, "reason": reason}
-
-# AI Analyst Agent endpoints
-@app.get("/api/ai/stats")
-async def get_ai_stats() -> dict[str, Any]:
-    """Get engine statistics for AI analyst agent."""
-    return state.stats_snapshot()
-
-@app.get("/api/ai/suggestions")
-async def get_ai_suggestions():
-    """Get pending rule suggestions."""
-    return db_manager.get_rule_suggestions()
-
-@app.get("/api/ai/summary")
-async def get_ai_summary() -> dict[str, Any]:
-    """Get a summary for the AI analyst agent."""
-    stats = state.stats_snapshot()
-    return {
-        "stats": {
-            "scan_alerts": stats["scan_alerts"],
-            "syn_flood_alerts": stats["syn_flood_alerts"],
-            "dns_tunnel_alerts": stats["dns_tunnel_alerts"],
-            "malicious_domain_blocks": stats["malicious_domain_blocks"],
-            "vpn_detections": stats["vpn_detections"],
-        },
-        "blocked_connections": stats["blocked_total"],
-    }
-
-@app.get("/api/rules")
-async def list_rules():
-    """List active rules."""
+    """List rules from the database."""
     return db_manager.get_rules()
 
-@app.post("/api/rules")
-async def add_rule(kind: str, value: str, action: str = 'block'):
-    """Add a new rule."""
-    db_manager.add_rule(kind, value, action)
-    return {"status": "ok"}
-
-@app.delete("/api/rules/{rule_id}")
-async def delete_rule(rule_id: int):
-    """Delete (deactivate) a rule."""
-    db_manager.delete_rule(rule_id)
-    return {"status": "ok"}
 
 @app.post("/api/rules/approve")
-async def approve_rule(suggestion_id: int):
-    """Approve a rule suggestion."""
-    db_manager.approve_rule_suggestion(suggestion_id)
-    return {"status": "ok"}
+async def approve_rule(
+    request: Request,
+    suggestion_id: int | None = Query(None),
+    kind: str | None = Query(None),
+    value: str | None = Query(None),
+    reason: str | None = Query(None),
+) -> dict[str, Any]:
+    """Approve a pending suggestion by ID, or approve a direct suggestion payload."""
+    _require_rule_auth(request)
+    if suggestion_id is not None:
+        result = db_manager.approve_rule_suggestion(int(suggestion_id))
+        if not result.get("approved"):
+            raise HTTPException(status_code=404, detail=f"Suggestion {suggestion_id} not found or not pending")
+        return result
+
+    if kind is None or value is None or reason is None:
+        raise HTTPException(status_code=422, detail="Provide suggestion_id, or kind+value+reason")
+    kind, value, _ = _validate_rule(kind, value, "block")
+    reason = (reason or "").strip()
+    if not reason:
+        raise HTTPException(status_code=400, detail="Reason is required")
+    if re.search(r"[;&$`]", reason):
+        raise HTTPException(status_code=400, detail="Invalid reason: contains command-like characters")
+
+    conn = db_manager.get_db_connection()
+    try:
+        cur = conn.cursor()
+        cur.execute(
+            "INSERT INTO rules (kind, value, action, source, active, created_at) VALUES (?, ?, 'block', 'ai_approved', 1, CURRENT_TIMESTAMP)",
+            (kind, value),
+        )
+        rule_id = cur.lastrowid
+        cur.execute(
+            "UPDATE rule_suggestions SET status='approved', decided_at=CURRENT_TIMESTAMP WHERE kind=? AND value=? AND status='pending'",
+            (kind, value),
+        )
+        conn.commit()
+        return {"approved": True, "rule_id": rule_id, "kind": kind, "value": value, "reason": reason}
+    finally:
+        conn.close()
+
+
+# ---------------------------------------------------------------------------
+# AI Analyst Agent endpoints
+# ---------------------------------------------------------------------------
+
+@app.get("/api/ai/stats")
+async def get_ai_stats() -> dict[str, Any]:
+    return state.stats_snapshot()
+
+
+def _ai_events(limit: int = 50) -> list[dict[str, Any]]:
+    limit = max(1, min(int(limit), 100))
+    events = db_manager.get_recent_events(limit=limit)
+    normalized = []
+    for e in events:
+        normalized.append(
+            {
+                "id": e.get("id"),
+                "timestamp": e.get("timestamp") or e.get("created_at"),
+                "type": e.get("type") or e.get("alert_type"),
+                "src_ip": e.get("src_ip"),
+                "severity": e.get("severity"),
+                "detail": e.get("detail") or e.get("details_json"),
+                "raw": e.get("raw"),
+            }
+        )
+    return normalized
 
 
 @app.get("/api/ai/events")
-async def get_ai_events(limit: int = 50) -> list[dict[str, Any]]:
-    """Get recent events for AI analyst agent."""
-    engine = state.engine
-    if engine:
-        events = engine.get_events(limit)
-        return [
-            {
-                "timestamp": e.timestamp,
-                "alert_type": e.alert_type,
-                "app_or_domain": e.app_or_domain,
-                "blocked": e.blocked,
-                "reason": e.reason,
-                "detail": e.detail,
-            }
-            for e in events
-        ]
-    return list(state.events)[:limit]
+async def get_ai_events(limit: int = Query(50, ge=1, le=100)) -> list[dict[str, Any]]:
+    return _ai_events(limit=limit)
 
 
 @app.get("/api/ai/blocked")
-async def get_ai_blocked() -> list[dict[str, Any]]:
-    """Get blocked connections for AI analyst agent."""
-    engine = state.engine
-    if engine:
-        blocked = engine.get_blocked()
-        return [
-            {
-                "src_ip": b.src_ip,
-                "dst_ip": b.dst_ip,
-                "app_or_domain": b.app_or_domain,
-                "blocked": b.blocked,
-                "reason": b.reason,
-            }
-            for b in blocked
-        ]
-    return [connection for connection in state.connections if connection.get("blocked")]
+async def get_ai_blocked(limit: int = Query(50, ge=1, le=500)) -> list[dict[str, Any]]:
+    flows = db_manager.get_blocked_flows(limit=limit)
+    return [
+        {
+            "id": f.get("id"),
+            "src_ip": f.get("src_ip"),
+            "dst_ip": f.get("dst_ip"),
+            "dst_port": f.get("dst_port"),
+            "protocol": f.get("protocol"),
+            "app": f.get("app"),
+            "sni": f.get("sni"),
+            "reason": f.get("reason") or f.get("block_reason"),
+            "timestamp": f.get("first_seen"),
+        }
+        for f in flows
+    ]
 
 
 @app.get("/api/ai/summary")
 async def get_ai_summary() -> dict[str, Any]:
-    """Get a summary for the AI analyst agent."""
-    engine = state.engine
-    if engine:
-        stats = engine.get_stats()
-        events = engine.get_events(limit=10)
-        blocked = engine.get_blocked()
-        return {
-            "stats": {
-                "scan_alerts": stats.scan_alerts if stats else 0,
-                "syn_flood_alerts": stats.syn_flood_alerts if stats else 0,
-                "dns_tunnel_alerts": stats.dns_tunnel_alerts if stats else 0,
-                "malicious_domain_blocks": stats.malicious_domain_blocks if stats else 0,
-                "vpn_detections": stats.vpn_detections if stats else 0,
-            },
-            "recent_events": [
-                {
-                    "alert_type": e.alert_type,
-                    "app_or_domain": e.app_or_domain,
-                    "blocked": e.blocked,
-                }
-                for e in events
-            ],
-            "blocked_connections": len(blocked) if blocked else 0,
-        }
-    return {}
-
-
-@app.get("/api/ai/suggest_block")
-async def suggest_block_rule(kind: str, value: str, reason: str) -> dict[str, str]:
-    """Propose a block rule for human approval.
-    
-    The AI analyst suggests a block rule. Human approval required.
-    Approval would call dpi_cli rule-add command.
-    """
-    engine = state.engine
-    if engine:
-        # Validate the rule kind
-        valid_kinds = {"src_ip", "dst_ip", "app", "domain", "port"}
-        if kind not in valid_kinds:
-            return {"error": f"Invalid rule kind: {kind}. Valid: {valid_kinds}"}
-        return {
-            "suggestion": f"Block {kind}={value} ({reason})",
-            "action": "dpi_cli rule-add --type {kind} --value {value}",
-            "requires_human_approval": True,
-        }
-    return {"error": "Engine not available"}
-
-
-@app.get("/api/ai/suggestions")
-async def get_ai_suggestions() -> dict[str, Any]:
-    """GET /api/ai/suggestions – get block rule suggestions based on current events/stats.
-    
-    Uses the fallback analyst when LLM is unavailable.
-    Suggestions are read-only proposals; they only become rules when approved via /api/rules/approve.
-    """
-    from ai_agent import fallback_analyst  # relative to project root (sys.path already includes root)
-    from dashboard.server import state
-    import dashboard.db_manager as db_manager
-    
-    # Fetch current state from dashboard
     stats = state.stats_snapshot()
-    events = db_manager.get_recent_events(limit=50)
-    
-    # Run fallback analyst
-    result = fallback_analyst(events, stats)
-    return {"answer": result.get("answer", ""), "suggestions": result.get("suggestions", [])}
+    return {
+        "stats": {
+            "total_packets": stats.get("total_packets", 0),
+            "total_bytes": stats.get("total_bytes", 0),
+            "blocked_total": stats.get("blocked_total", 0),
+            "scan_alerts": stats.get("scan_alerts", 0),
+            "syn_flood_alerts": stats.get("syn_flood_alerts", 0),
+            "dns_tunnel_alerts": stats.get("dns_tunnel_alerts", 0),
+            "malicious_domain_blocks": stats.get("malicious_domain_blocks", 0),
+            "vpn_detections": stats.get("vpn_detections", 0),
+        },
+        "blocked_connections": stats.get("blocked_total", 0),
+        "recent_events": _ai_events(limit=10),
+    }
 
 
 @app.get("/api/ai/summary_v2")
 async def get_ai_summary_v2() -> dict[str, Any]:
-    """Enhanced summary with more detail for AI analyst."""
-    engine = state.engine
-    if engine:
-        stats = engine.get_stats()
-        events = engine.get_events(limit=20)
-        blocked = engine.get_blocked()
-        return {
-            "stats": {
-                "total_packets": stats.total_packets if stats else 0,
-                "throughput_bps": stats.throughput_bps if stats else 0,
-                "total_bytes": stats.total_bytes if stats else 0,
-                "scan_alerts": stats.scan_alerts if stats else 0,
-                "syn_flood_alerts": stats.syn_flood_alerts if stats else 0,
-                "dns_tunnel_alerts": stats.dns_tunnel_alerts if stats else 0,
-                "malicious_domain_blocks": stats.malicious_domain_blocks if stats else 0,
-                "vpn_detections": stats.vpn_detections if stats else 0,
-            },
-            "recent_events": [
-                {
-                    "timestamp": e.timestamp,
-                    "alert_type": e.alert_type,
-                    "app_or_domain": e.app_or_domain,
-                    "blocked": e.blocked,
-                    "reason": e.reason,
-                }
-                for e in events
-            ],
-            "blocked_connections": [
-                {
-                    "src_ip": b.src_ip,
-                    "dst_ip": b.dst_ip,
-                    "app_or_domain": b.app_or_domain,
-                    "blocked": b.blocked,
-                }
-                for b in blocked
-            ],
-            "engine_status": "active" if engine else "inactive",
-        }
-    return {}
+    stats = state.stats_snapshot()
+    blocked = db_manager.get_blocked_flows(limit=20)
+    return {
+        "stats": stats,
+        "recent_events": _ai_events(limit=20),
+        "blocked_connections": blocked,
+        "engine_status": "active" if _active_engine_conns else "inactive",
+    }
+
+
+@app.get("/api/ai/suggest_block")
+async def suggest_block_rule(kind: str = Query(...), value: str = Query(...), reason: str = Query(...)) -> dict[str, Any]:
+    """Create a pending rule suggestion. Never applies a rule."""
+    kind, value, _ = _validate_rule(kind, value, "block")
+    reason = (reason or "").strip()
+    if not reason:
+        raise HTTPException(status_code=400, detail="Reason is required")
+    if re.search(r"[;&$`]", reason):
+        raise HTTPException(status_code=400, detail="Invalid reason: contains command-like characters")
+    suggestion = db_manager.add_rule_suggestion(kind, value, reason)
+    return {
+        "suggestion": suggestion,
+        "requires_human_approval": True,
+        "applied": False,
+    }
+
+
+@app.get("/api/ai/suggestions")
+async def get_ai_suggestions() -> dict[str, Any]:
+    pending = db_manager.get_rule_suggestions()
+    return {"suggestions": pending, "count": len(pending)}
 
 
 @app.get("/api/ai/health")
-async def ai_health_check() -> dict[str, str]:
-    """Health check for AI analyst agent."""
-    return {"status": "healthy", "message": "AI analyst agent endpoints available"}
-# AI analyst agent endpoints
-# AI analyst agent endpoints
-    """Recent anomaly/security events."""
-    return list(state.events)
+async def ai_health_check() -> dict[str, Any]:
+    provider = os.getenv("LLM_PROVIDER", "groq").strip().lower()
+    model = os.getenv("LLM_MODEL", "").strip()
+    default_models = {
+        "groq": os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile"),
+        "ollama": os.getenv("OLLAMA_MODEL", "llama3.1"),
+    }
+    effective_model = model or default_models.get(provider, "")
+    reachable = False
+    detail = "not checked"
+    try:
+        import ai_agent as _ai
+
+        if hasattr(_ai, "check_llm_health"):
+            health_fn = _ai.check_llm_health
+            health = await health_fn() if asyncio.iscoroutinefunction(health_fn) else health_fn()
+            reachable = bool(health.get("reachable"))
+            detail = str(health.get("detail", detail))
+            effective_model = str(health.get("model", effective_model)) or effective_model
+            provider = str(health.get("provider", provider)) or provider
+        else:
+            detail = "health probe not implemented; fallback available"
+    except Exception as exc:
+        detail = f"health probe error: {type(exc).__name__}"
+
+    return {
+        "status": "healthy" if reachable else "degraded",
+        "provider": provider,
+        "model": effective_model,
+        "llm_reachable": reachable,
+        "fallback_active": not reachable,
+        "detail": detail,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -1606,3 +1571,15 @@ async def export_report(format: str = "html"):
 async def root():
     with open(INDEX_HTML_PATH, encoding="utf-8") as f:
         return f.read()
+
+
+# ---------------------------------------------------------------------------
+# Local launcher: bind to loopback by default.
+# ---------------------------------------------------------------------------
+
+if __name__ == "__main__":
+    import uvicorn
+
+    host = os.getenv("DASH_HOST", "127.0.0.1")
+    port = int(os.getenv("DASH_PORT", "8000"))
+    uvicorn.run(app, host=host, port=port)

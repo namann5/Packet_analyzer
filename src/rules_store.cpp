@@ -191,6 +191,7 @@ private:
                 return fail("expected ':'");
             }
             pos_++;
+            skipWs();
             Value val;
             if (!parseValue(val)) return false;
             v.members.emplace_back(key, std::move(val));

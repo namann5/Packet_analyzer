@@ -25,7 +25,7 @@ void onSignal(int) {
 void printUsage(const char* program) {
     std::cout << R"(
 ╔══════════════════════════════════════════════════════════════╗
-║                    DPI ENGINE v2.0                            ║
+║                    DPI ENGINE v1.0                            ║
 ║         Deep Packet Inspection - Live Capture + Rules         ║
 ╚══════════════════════════════════════════════════════════════╝
 
@@ -330,13 +330,28 @@ int main(int argc, char* argv[]) {
     }
 
     // Environment variable fallback if VPN action was not explicitly passed on CLI
-    const char* vpn_action_env = std::getenv("VPN_ACTION");
-    if (vpn_action_env && *vpn_action_env) {
+    auto getEnv = [](const char* name) -> std::string {
+#ifdef _WIN32
+        char* buf = nullptr;
+        size_t len = 0;
+        if (_dupenv_s(&buf, &len, name) == 0 && buf) {
+            std::string val(buf);
+            free(buf);
+            return val;
+        }
+        return {};
+#else
+        const char* v = std::getenv(name);
+        return v ? std::string(v) : std::string();
+#endif
+    };
+    std::string vpn_action_env = getEnv("VPN_ACTION");
+    if (!vpn_action_env.empty()) {
         config.vpn_action = stringToVPNAction(vpn_action_env);
         config.block_vpn = (config.vpn_action == VPNAction::BLOCK);
     } else {
-        const char* dash_vpn_env = std::getenv("DASHBOARD_BLOCK_VPN");
-        if (dash_vpn_env && *dash_vpn_env) {
+        std::string dash_vpn_env = getEnv("DASHBOARD_BLOCK_VPN");
+        if (!dash_vpn_env.empty()) {
             config.vpn_action = stringToVPNAction(dash_vpn_env);
             config.block_vpn = (config.vpn_action == VPNAction::BLOCK);
         }

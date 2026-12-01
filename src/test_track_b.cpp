@@ -163,10 +163,10 @@ void testSYNFloodDetector() {
         PacketJob job;
         job.tuple.src_ip = 0x0A000001 + i;
         job.tuple.dst_ip = target_ip;
-        job.tuple.src_port = 40000 + i;
+        job.tuple.src_port = static_cast<uint16_t>(40000 + i);
         job.tuple.dst_port = 80;
         job.tuple.protocol = 6;
-        job.tcp_flags = 0x02; // SYN only
+        job.tcp_flags = static_cast<uint16_t>(0x02); // SYN only
         job.payload_length = 0;
         job.ts_sec = 200;
         job.ts_usec = i * 10000;
@@ -180,7 +180,7 @@ void testSYNFloodDetector() {
     trigger_job.tuple.src_port = 45000;
     trigger_job.tuple.dst_port = 80;
     trigger_job.tuple.protocol = 6;
-    trigger_job.tcp_flags = 0x02; // SYN only
+    trigger_job.tcp_flags = static_cast<uint16_t>(0x02); // SYN only
     trigger_job.payload_length = 0;
     trigger_job.ts_sec = 200;
     trigger_job.ts_usec = 510000;

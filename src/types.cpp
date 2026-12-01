@@ -64,7 +64,7 @@ AppType sniToAppType(const std::string& sni) {
     // Convert to lowercase for matching
     std::string lower_sni = sni;
     std::transform(lower_sni.begin(), lower_sni.end(), lower_sni.begin(),
-                   [](unsigned char c) { return std::tolower(c); });
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     
     // Check for known patterns
     // Google (including YouTube, which is owned by Google)

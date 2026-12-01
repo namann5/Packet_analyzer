@@ -160,12 +160,12 @@ bool RuleManager::isDomainBlocked(const std::string& domain) const {
     // Check patterns
     std::string lower_domain = domain;
     std::transform(lower_domain.begin(), lower_domain.end(), lower_domain.begin(),
-                   [](unsigned char c) { return std::tolower(c); });
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     
     for (const auto& pattern : domain_patterns_) {
         std::string lower_pattern = pattern;
         std::transform(lower_pattern.begin(), lower_pattern.end(), lower_pattern.begin(),
-                       [](unsigned char c) { return std::tolower(c); });
+                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
         
         if (domainMatchesPattern(lower_domain, lower_pattern)) {
             return true;

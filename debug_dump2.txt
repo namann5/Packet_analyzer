@@ -1,0 +1,31 @@
+function normalizeConn(c) {
+  const ft = c.five_tuple || {};
+  const src = ft.src_ip || c.src_ip || "-";
+  const dst = ft.dst_ip || c.dst_ip || "-";
+  const rawProto = (ft.proto || c.proto || "TCP").toUpperCase();
+  const dstPort = ft.dst_port || c.dst_port || 0;
+  const srcPort = ft.src_port || c.src_port || 0;
+  const app = c.app || "Unknown";
+  const size = c.bytes || c.length || c.packet_len || 512;
+  const blocked = !!c.blocked;
+  const isAnomaly = c.event === 'anomaly';
+  const reason = c.reason || (isAnomaly ? c.type : null);
+
+  // Derive protocol badge
+  let proto = rawProto;
+  if (app === 'DNS' || dstPort === 53) proto = 'DNS';
+  else if (dstPort === 443) proto = 'TLS';
+  else if (dstPort === 80) proto = 'HTTP';
+
+  // Construct genuine Info string from actual event fields
+  let info = '';
+  if (c.info) {
+    info = c.info;
+  } else if (isAnomaly) {
+    info = `⚠️ ALERT: ${c.type || 'Anomaly'} detected from ${src}`;
+  } else if (blocked) {
+    info = `🛑 BLOCKED: ${reason || 'POLICY'} by DPI Engine`;
+  } else if (proto === 'DNS') {
+    info = `DNS → ${app} query response [Port 53]`;
+  } else if (proto === 'TLS') {
+    info = `${app} → Applicatio
