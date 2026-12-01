@@ -15,7 +15,7 @@
 | A | Automated tests (Meson) | PASS | `meson test -C build-final --print-errorlogs` → 6/6 OK |
 | A | Automated tests (pytest) | PASS | `pytest dashboard -q` → 44 passed, 1 warning |
 | A | Static checks | PASS | `pip check` clean; C4828/C4267/C4244/C4996 gone; minor C4189/C4100 remain in `sni_extractor.cpp` |
-| A | CI workflow validation | PASS | PR #30 run `46699291628` green on commit `04206c6`: all 5 CI jobs SUCCESS |
+| A | CI workflow validation | PASS | PR #30 run `46699291628` green on `04206c6`; merge `5a4589b` run `46702556302` green: all 5 jobs SUCCESS |
 | B | Engine core (PCAP, SNI, Apps) | PASS | 77 pkts → 43 conns, 5738 bytes; output PCAP lossless |
 | B | Blocking by IP/domain/app | PASS | drops match output-PCAP reduction exactly: IP 5/72, app 1/76, domain 1/76 |
 | B | Thread-safety / concurrency | PASS | LB×FP 1/1,2/2,4/4,8/8 × 3 runs → identical 77/43/0, exit 0 |
@@ -273,7 +273,7 @@ after both probes.
 | C++ warnings | C4828/C4267/C4244/C4996 | none of those four | clean compile logs |
 | capture_sessions / FK | 0 rows, FK off | session created/ended, FK on, rows linked | `e2e_session.py`, pytest |
 | `.env` / LICENSE | missing | ignored + template + MIT LICENSE | git log/status |
-| Dashboard import in CI | `ModuleNotFoundError` | PR #30 all 5 CI jobs green | run `46699291628` |
+| Dashboard import in CI | `ModuleNotFoundError` | PR merged; post-merge all 5 CI jobs green | runs `46699291628`, `46702556302` |
 | `.env.example` API key | real `gsk_` key in local `main` `dc05ec8` | placeholder in PR head; forward fix `b0916f3` on local `main`; rotation still required | redacted diff, `b0916f3` |
 | Real LLM / injection | blocked | still blocked (no accessible chat model) | Groq `/models`, health |
 
@@ -286,7 +286,7 @@ after both probes.
 | Real LLM answer quality + prompt injection | BLOCKED | Groq key with a chat model, or running Ollama model |
 | URLhaus online fetch | PARTIAL | network access to `urlhaus.abuse.ch` |
 | ML detection | NOT IMPLEMENTED | planned for Phase 3 only; README reworded |
-| Maintainer hygiene | Open | tracked root scratch scripts/pcaps remain in repo |
+| Maintainer hygiene | PASS | root scratch artifacts removed after merge |
 | Rotate leaked local key | Open | owner must rotate the `gsk_` key committed in local `main` `dc05ec8` |
 
 **CI evidence**: PR #30 (`verification-clean` → `main`,
@@ -296,7 +296,9 @@ with all five jobs green: `Dashboard (Python)`, `Build (Linux)`,
 `Build (Linux, live capture)`, `Build (macOS)`, and `Build (Windows)`. The old
 failed run `46599507784` on `6f2e1ba` (`Dashboard (Python)` collection error,
 `No module named 'dashboard.db_manager'`) remains the baseline failure that the
-`dashboard/__init__.py` fix resolved.
+`dashboard/__init__.py` fix resolved. PR #30 was merged as `5a4589b`; the
+post-merge push run `46702556302` also reports `conclusion: success` with all
+five jobs green.
 
 ## 8. Honest Evaluation Notes
 
@@ -309,5 +311,6 @@ failed run `46599507784` on `6f2e1ba` (`Dashboard (Python)` collection error,
   committed on local `main` in `dc05ec8`; it was removed in a forward commit
   (`b0916f3`) without rewriting history, but it must be rotated. This disclosure
   replaces the earlier claim that no secret existed in any history.
-- CI green is confirmed from the actual GitHub run `46699291628` for PR head
-  `04206c6`; no merge was performed.
+- CI green is confirmed from the actual GitHub runs `46699291628` (PR head
+  `04206c6`) and `46702556302` (post-merge `main` `5a4589b`). PR #30 was merged;
+  no further code changes were made.
