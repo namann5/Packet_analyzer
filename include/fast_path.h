@@ -138,6 +138,9 @@ private:
     
     // Extract SNI from TLS Client Hello
     bool tryExtractSNI(const PacketJob& job, Connection* conn);
+
+    // Extract SNI/classification metadata from a QUIC Initial packet.
+    bool tryExtractQUICSNI(const PacketJob& job, Connection* conn);
     
     // Extract Host from HTTP request
     bool tryExtractHTTPHost(const PacketJob& job, Connection* conn);

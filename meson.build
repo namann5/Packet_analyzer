@@ -1,5 +1,6 @@
 project(
   'packet_analyzer',
+  'c',
   'cpp',
   version: '1.0.0',
   default_options: [
@@ -35,6 +36,17 @@ engine_sources = files(
 extra_deps = []
 if host_machine.system() == 'windows'
   extra_deps += meson.get_compiler('cpp').find_library('ws2_32', required: true)
+endif
+
+# Optional bundled SQLite backend for persistent rules.  The amalgamation is
+# vendored under third_party so no platform SQLite development package is
+# needed.
+sqlite_sources = []
+sqlite_include_dirs = []
+if get_option('sqlite')
+  add_project_arguments('-DHAVE_BUNDLED_SQLITE=1', language: 'cpp')
+  sqlite_sources = files('third_party/sqlite/sqlite3.c')
+  sqlite_include_dirs = [include_directories('third_party/sqlite')]
 endif
 
 # ---------------------------------------------------------------------------
@@ -83,13 +95,14 @@ endif
 # DPI engine executable
 # ---------------------------------------------------------------------------
 engine_include_dirs = [include_directories('include')]
+engine_include_dirs += sqlite_include_dirs
 if pcap_include_dirs.length() > 0
   engine_include_dirs += pcap_include_dirs
 endif
 
 dpi_engine = executable(
   'dpi_engine',
-  engine_sources,
+  engine_sources + sqlite_sources,
   dependencies: [thread_dep] + pcap_deps + extra_deps + win_deps,
   include_directories: engine_include_dirs,
   install: true,
@@ -100,9 +113,9 @@ dpi_engine = executable(
 # ---------------------------------------------------------------------------
 dpi_cli = executable(
   'dpi_cli',
-  files('src/dpi_cli.cpp', 'src/rules_store.cpp', 'src/rule_manager.cpp', 'src/types.cpp'),
+  files('src/dpi_cli.cpp', 'src/rules_store.cpp', 'src/rule_manager.cpp', 'src/types.cpp') + sqlite_sources,
   dependencies: thread_dep,
-  include_directories: include_directories('include'),
+  include_directories: [include_directories('include')] + sqlite_include_dirs,
   install: true,
 )
 

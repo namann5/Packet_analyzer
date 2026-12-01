@@ -10,6 +10,10 @@
 #include <sstream>
 #include <unordered_map>
 
+#ifdef HAVE_BUNDLED_SQLITE
+#include "sqlite3.h"
+#endif
+
 namespace DPI {
 
 // ============================================================================
@@ -278,9 +282,19 @@ std::string lower(std::string s) {
     return s;
 }
 
+bool isSqlitePath(const std::string& path) {
+    constexpr const char* kDb = ".db";
+    return path.size() >= 3 &&
+           lower(path.substr(path.size() - 3)) == kDb;
+}
+
 } // namespace
 
 bool RulesStore::load(const std::string& path, std::string& error) {
+    if (isSqlitePath(path)) {
+        return loadSqlite(path, error);
+    }
+
     std::ifstream file(path);
     if (!file.is_open()) {
         error = "Cannot open rules file: " + path;
@@ -335,6 +349,10 @@ bool RulesStore::load(const std::string& path, std::string& error) {
 }
 
 bool RulesStore::save(const std::string& path, std::string& error) const {
+    if (isSqlitePath(path)) {
+        return saveSqlite(path, error);
+    }
+
     jsonlite::Value root;
     root.type = jsonlite::Value::Type::Object;
     root.members.emplace_back("version",
@@ -375,6 +393,126 @@ bool RulesStore::save(const std::string& path, std::string& error) const {
 
     std::cout << "[RulesStore] Saved " << rules_.size() << " rules to " << path << std::endl;
     return true;
+}
+
+bool RulesStore::loadSqlite(const std::string& path, std::string& error) {
+#ifndef HAVE_BUNDLED_SQLITE
+    error = "SQLite rule store requested, but build with -Dsqlite=true";
+    return false;
+#else
+    sqlite3* db = nullptr;
+    if (sqlite3_open_v2(path.c_str(), &db, SQLITE_OPEN_READWRITE,
+                        nullptr) != SQLITE_OK) {
+        error = db ? sqlite3_errmsg(db) : "Cannot open SQLite database";
+        if (db) sqlite3_close(db);
+        return false;
+    }
+
+    static constexpr const char* kQuery =
+        "SELECT id, type, value, enabled, note FROM rules ORDER BY id";
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(db, kQuery, -1, &stmt, nullptr) != SQLITE_OK) {
+        error = sqlite3_errmsg(db);
+        sqlite3_close(db);
+        return false;
+    }
+
+    rules_.clear();
+    next_id_ = 1;
+    while (sqlite3_step(stmt) == SQLITE_ROW) {
+        RuleEntry entry;
+        entry.id = sqlite3_column_int64(stmt, 0);
+        const auto* type = sqlite3_column_text(stmt, 1);
+        const auto* value = sqlite3_column_text(stmt, 2);
+        const auto* note = sqlite3_column_text(stmt, 4);
+        entry.type = type ? reinterpret_cast<const char*>(type) : "";
+        entry.value = value ? reinterpret_cast<const char*>(value) : "";
+        entry.enabled = sqlite3_column_int(stmt, 3) != 0;
+        entry.note = note ? reinterpret_cast<const char*>(note) : "";
+        if (!entry.type.empty() && !entry.value.empty()) {
+            next_id_ = std::max(next_id_, entry.id + 1);
+            rules_.push_back(std::move(entry));
+        }
+    }
+    const int rc = sqlite3_finalize(stmt);
+    if (rc != SQLITE_OK) {
+        error = sqlite3_errmsg(db);
+        sqlite3_close(db);
+        return false;
+    }
+    sqlite3_close(db);
+    std::cout << "[RulesStore] Loaded " << rules_.size()
+              << " rules from SQLite " << path << std::endl;
+    return true;
+#endif
+}
+
+bool RulesStore::saveSqlite(const std::string& path, std::string& error) const {
+#ifndef HAVE_BUNDLED_SQLITE
+    error = "SQLite rule store requested, but build with -Dsqlite=true";
+    return false;
+#else
+    sqlite3* db = nullptr;
+    if (sqlite3_open(path.c_str(), &db) != SQLITE_OK) {
+        error = db ? sqlite3_errmsg(db) : "Cannot create SQLite database";
+        if (db) sqlite3_close(db);
+        return false;
+    }
+    const char* schema =
+        "BEGIN IMMEDIATE;"
+        "CREATE TABLE IF NOT EXISTS rules ("
+        "id INTEGER PRIMARY KEY, "
+        "type TEXT NOT NULL CHECK(type IN ('ip','app','domain','port')), "
+        "value TEXT NOT NULL, enabled INTEGER NOT NULL CHECK(enabled IN (0,1)), "
+        "note TEXT NOT NULL DEFAULT '');"
+        "DELETE FROM rules;";
+    char* sqlite_error = nullptr;
+    if (sqlite3_exec(db, schema, nullptr, nullptr, &sqlite_error) != SQLITE_OK) {
+        error = sqlite_error ? sqlite_error : sqlite3_errmsg(db);
+        sqlite3_free(sqlite_error);
+        sqlite3_exec(db, "ROLLBACK", nullptr, nullptr, nullptr);
+        sqlite3_close(db);
+        return false;
+    }
+
+    static constexpr const char* kInsert =
+        "INSERT INTO rules(id, type, value, enabled, note) VALUES(?,?,?,?,?)";
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(db, kInsert, -1, &stmt, nullptr) != SQLITE_OK) {
+        error = sqlite3_errmsg(db);
+        sqlite3_exec(db, "ROLLBACK", nullptr, nullptr, nullptr);
+        sqlite3_close(db);
+        return false;
+    }
+    for (const auto& rule : rules_) {
+        sqlite3_bind_int64(stmt, 1, rule.id);
+        sqlite3_bind_text(stmt, 2, rule.type.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(stmt, 3, rule.value.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_int(stmt, 4, rule.enabled ? 1 : 0);
+        sqlite3_bind_text(stmt, 5, rule.note.c_str(), -1, SQLITE_TRANSIENT);
+        if (sqlite3_step(stmt) != SQLITE_DONE) {
+            error = sqlite3_errmsg(db);
+            sqlite3_finalize(stmt);
+            sqlite3_exec(db, "ROLLBACK", nullptr, nullptr, nullptr);
+            sqlite3_close(db);
+            return false;
+        }
+        sqlite3_reset(stmt);
+        sqlite3_clear_bindings(stmt);
+    }
+    sqlite3_finalize(stmt);
+    if (sqlite3_exec(db, "COMMIT", nullptr, nullptr, &sqlite_error) != SQLITE_OK) {
+        error = sqlite_error ? sqlite_error : sqlite3_errmsg(db);
+        sqlite3_free(sqlite_error);
+        sqlite3_exec(db, "ROLLBACK", nullptr, nullptr, nullptr);
+        sqlite3_close(db);
+        return false;
+    }
+    sqlite3_close(db);
+    std::cout << "[RulesStore] Saved " << rules_.size()
+              << " rules to SQLite " << path << std::endl;
+    return true;
+#endif
 }
 
 int64_t RulesStore::addRule(const std::string& type,

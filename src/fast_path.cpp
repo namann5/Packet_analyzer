@@ -230,6 +230,11 @@ void FastPathProcessor::inspectPayload(PacketJob& job, Connection* conn) {
         return;
     }
     
+    // QUIC/HTTP3 is UDP/443 and has a different packet envelope from TLS/TCP.
+    if (tryExtractQUICSNI(job, conn)) {
+        return;
+    }
+
     // Try TLS SNI extraction first (most common for HTTPS)
     if (tryExtractSNI(job, conn)) {
         return;
@@ -295,6 +300,53 @@ void FastPathProcessor::inspectDNSPayload(PacketJob& job, Connection* conn) {
     if (first_classification && engine_stats_) {
         engine_stats_->app_counts[static_cast<size_t>(AppType::DNS)]++;
     }
+}
+
+bool FastPathProcessor::tryExtractQUICSNI(const PacketJob& job, Connection* conn) {
+    if (job.tuple.protocol != 17 ||
+        (job.tuple.dst_port != 443 && job.tuple.src_port != 443) ||
+        job.payload_offset >= job.data.size() || job.payload_length == 0) {
+        return false;
+    }
+
+    const uint8_t* payload = job.data.data() + job.payload_offset;
+    if (!QUICSNIExtractor::isQUICInitial(payload, job.payload_length)) {
+        return false;
+    }
+
+    auto sni = QUICSNIExtractor::extract(payload, job.payload_length);
+    if (!sni) {
+        conn_tracker_.classifyConnection(conn, AppType::QUIC, "");
+        if (engine_stats_) engine_stats_->app_counts[static_cast<size_t>(AppType::QUIC)]++;
+        return true;
+    }
+
+    sni_extractions_++;
+    AppType app = sniToAppType(*sni);
+    if (app == AppType::UNKNOWN) app = AppType::QUIC;
+    conn_tracker_.classifyConnection(conn, app, *sni);
+
+    if (blocklist_ && blocklist_->size() > 0) {
+        std::string matched_rule;
+        if (blocklist_->isBlocked(*sni, &matched_rule)) {
+            if (block_malicious_) {
+                conn_tracker_.blockConnection(conn);
+                if (engine_stats_) engine_stats_->blocked_by_malicious++;
+            }
+            SecurityAlert alert;
+            alert.timestamp = eventTimestamp(job);
+            alert.alert_type = "MALICIOUS";
+            alert.tuple = job.tuple;
+            alert.app_or_domain = *sni;
+            alert.blocked = block_malicious_;
+            alert.reason = "MALICIOUS";
+            alert.detail = "Matched URLhaus rule in QUIC Initial: " + matched_rule;
+            EventSink::instance().emitAlert(alert);
+        }
+    }
+    if (engine_stats_) engine_stats_->app_counts[static_cast<size_t>(app)]++;
+    if (app != AppType::QUIC) classification_hits_++;
+    return true;
 }
 
 bool FastPathProcessor::tryExtractSNI(const PacketJob& job, Connection* conn) {

@@ -56,6 +56,9 @@ public:
     bool applyTo(class RuleManager& rm, std::string& error) const;
 
 private:
+    bool loadSqlite(const std::string& path, std::string& error);
+    bool saveSqlite(const std::string& path, std::string& error) const;
+
     std::vector<RuleEntry> rules_;
     int64_t next_id_ = 1;
 };
