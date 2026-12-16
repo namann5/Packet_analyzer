@@ -26,15 +26,14 @@ from fastapi.testclient import TestClient
 import json
 
 from dashboard.server import app, state
-from dashboard.simulate_feed import generate_packet_event
 
 
-def test_m5_end_to_end():
+def run_checks():
     """Run the full M5 end-to-end validation harness.
 
     Returns True if all checks pass, False otherwise.
     """
-    client = TestClient(app)
+    client = TestClient(app, client=("127.0.0.1", 12345))
 
     # Reset state
     state.total_packets = 0
@@ -112,9 +111,9 @@ def test_m5_end_to_end():
     print("[3/5] Ingesting normal packet events...")
     # Use a fixed number of events; some may be blocked but we don't rely on
     # blocked_total count for the M5 gate - we just verify endpoints work.
-    for i in range(10):
-        pkt_event, _ = generate_packet_event(vpn_action="flag-only")
-        state.ingest(pkt_event)
+    for app_name in ("Google", "DNS") * 5:
+        state.ingest({"event": "app_classified", "app": app_name,
+                      "bytes": 128, "blocked": False})
     detector_count += 10
 
     # ── 4. Validate /api/events ───────────────────────────────────────────
@@ -241,6 +240,17 @@ def test_m5_end_to_end():
     return all_pass and html_ok and pdf_ok
 
 
+def test_m5_end_to_end():
+    import tempfile
+    from pathlib import Path
+    from unittest.mock import patch
+    from dashboard import db_manager
+    with tempfile.TemporaryDirectory() as directory, patch.object(db_manager, "DB_PATH", Path(directory) / "m5.db"):
+        db_manager.init_db()
+        assert run_checks()
+
+
 if __name__ == "__main__":
-    success = test_m5_end_to_end()
+    test_m5_end_to_end()
+    success = True
     sys.exit(0 if success else 1)

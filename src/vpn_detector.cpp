@@ -1,4 +1,5 @@
 #include "vpn_detector.h"
+#include "platform.h"
 #include <iostream>
 #include <fstream>
 #include <sstream>
@@ -42,27 +43,12 @@ VPNDetector::VPNDetector() : VPNDetector(Config()) {
 VPNDetector::VPNDetector(const Config& config)
     : config_(config) {
     // Environment variables support: VPN_ACTION and DASHBOARD_BLOCK_VPN
-    auto getEnv = [](const char* name) -> std::string {
-#ifdef _WIN32
-        char* buf = nullptr;
-        size_t len = 0;
-        if (_dupenv_s(&buf, &len, name) == 0 && buf) {
-            std::string val(buf);
-            free(buf);
-            return val;
-        }
-        return {};
-#else
-        const char* v = std::getenv(name);
-        return v ? std::string(v) : std::string();
-#endif
-    };
-    std::string vpn_action_env = getEnv("VPN_ACTION");
+    std::string vpn_action_env = PortableNet::getEnv("VPN_ACTION");
     if (!vpn_action_env.empty()) {
         config_.action = stringToVPNAction(vpn_action_env);
         config_.block_vpn = (config_.action == VPNAction::BLOCK);
     } else {
-        std::string block_env = getEnv("DASHBOARD_BLOCK_VPN");
+        std::string block_env = PortableNet::getEnv("DASHBOARD_BLOCK_VPN");
         if (!block_env.empty()) {
             config_.action = stringToVPNAction(block_env);
             config_.block_vpn = (config_.action == VPNAction::BLOCK);

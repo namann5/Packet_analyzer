@@ -137,15 +137,23 @@ def get_rules() -> list[dict[str, Any]]:
         conn.close()
 
 
+def ensure_active_rule(cur, kind, value, action, source):
+    """Caller holds an IMMEDIATE transaction throughout lookup and insertion."""
+    row = cur.execute("SELECT id FROM rules WHERE kind=? AND value=? AND action=? AND active=1 ORDER BY id LIMIT 1",
+                      (kind, value, action)).fetchone()
+    if row:
+        return row["id"]
+    cur.execute("INSERT INTO rules(kind,value,action,source,active) VALUES(?,?,?,?,1)",
+                (kind, value, action, source))
+    return cur.lastrowid
+
+
 def add_rule(kind: str, value: str, action: str, source: str = "manual") -> dict[str, Any]:
     conn = get_db_connection()
     try:
         cur = conn.cursor()
-        cur.execute(
-            "INSERT INTO rules (kind, value, action, source, active, created_at) VALUES (?, ?, ?, ?, 1, CURRENT_TIMESTAMP)",
-            (kind, value, action, source),
-        )
-        rule_id = cur.lastrowid
+        cur.execute("BEGIN IMMEDIATE")
+        rule_id = ensure_active_rule(cur, kind, value, action, source)
         conn.commit()
         row = cur.execute("SELECT * FROM rules WHERE id = ?", (rule_id,)).fetchone()
         d = dict(row) if row else {"id": rule_id, "kind": kind, "value": value, "action": action, "source": source, "active": True}
@@ -197,6 +205,7 @@ def approve_rule_suggestion(suggestion_id: int) -> dict[str, Any]:
     conn = get_db_connection()
     try:
         cur = conn.cursor()
+        cur.execute("BEGIN IMMEDIATE")
         row = cur.execute(
             "SELECT * FROM rule_suggestions WHERE id = ? AND status = 'pending'",
             (suggestion_id,),
@@ -204,11 +213,7 @@ def approve_rule_suggestion(suggestion_id: int) -> dict[str, Any]:
         if not row:
             return {"approved": False, "suggestion_id": suggestion_id}
         suggestion = dict(row)
-        cur.execute(
-            "INSERT INTO rules (kind, value, action, source, active, created_at) VALUES (?, ?, 'block', 'ai_approved', 1, CURRENT_TIMESTAMP)",
-            (suggestion["kind"], suggestion["value"]),
-        )
-        rule_id = cur.lastrowid
+        rule_id = ensure_active_rule(cur, suggestion["kind"], suggestion["value"], "block", "ai_approved")
         cur.execute(
             "UPDATE rule_suggestions SET status = 'approved', decided_at = CURRENT_TIMESTAMP WHERE id = ?",
             (suggestion_id,),

@@ -27,7 +27,102 @@ def client(tmp_path, monkeypatch):
     server.state.malicious_domain_blocks = 0
     server.state.vpn_detections = 0
     server.state.vpn_blocks = 0
-    return TestClient(app)
+    monkeypatch.setenv("DASH_API_TOKEN", "qa-fixture-token")
+    return TestClient(app, client=("127.0.0.1", 12345), headers={"X-API-Token": "qa-fixture-token"})
+
+
+def test_duplicate_active_rule(client):
+    params = {"kind": "ip", "value": "192.0.2.10"}
+    for _ in range(2):
+        assert client.post("/api/rules", params=params).is_success
+    assert len(client.get("/api/rules").json()) == 1
+
+
+def test_production_reader_boundary(client, monkeypatch):
+    from starlette.websockets import WebSocketDisconnect
+    monkeypatch.setenv("DASH_MODE", "production")
+    monkeypatch.delenv("DASH_READER_PASSWORD", raising=False)
+    assert client.get("/api/events").status_code == 401
+    monkeypatch.setenv("DASH_READER_PASSWORD", "fixture-reader")
+    assert client.get("/api/events", auth=("reader", "incorrect")).status_code == 401
+    assert client.get("/api/events", auth=("reader", "fixture-reader")).status_code == 200
+    with pytest.raises(WebSocketDisconnect):
+        with client.websocket_connect("/ws"):
+            pytest.fail("unauthorized WebSocket accepted")
+
+
+def test_ipc_signed_frames_and_replay(client, monkeypatch):
+    import asyncio
+    import hmac
+    from dashboard import server
+    monkeypatch.setenv("DPI_IPC_KEY", "fixture-key")
+    seen = []
+    monkeypatch.setattr(server.state, "ingest", seen.append)
+
+    async def exchange():
+        listener = await asyncio.start_server(server.handle_engine_connection, "127.0.0.1", 0)
+        port = listener.sockets[0].getsockname()[1]
+        async with listener:
+            async def connect():
+                reader, writer = await asyncio.open_connection("127.0.0.1", port)
+                nonce = (await reader.readline()).rstrip()
+                return reader, writer, nonce
+
+            reader, writer, nonce = await connect()
+            frame = b'{"event":"stats","total_packets":1}\n'
+            tag = hmac.new(b"fixture-key", nonce + b":0:" + frame, "sha256").hexdigest().encode()
+            signed = tag + b" " + frame
+            writer.write(signed + signed)
+            await writer.drain()
+            assert await asyncio.wait_for(reader.read(), 3) == b""
+            writer.close()
+            await writer.wait_closed()
+            reader, writer, second_nonce = await connect()
+            assert second_nonce != nonce
+            writer.write(signed)
+            await writer.drain()
+            assert await asyncio.wait_for(reader.read(), 3) == b""
+            writer.close()
+            await writer.wait_closed()
+    asyncio.run(exchange())
+    assert seen == [{"event": "stats", "total_packets": 1}]
+
+
+def test_default_startup_has_no_demo_feeder(client, monkeypatch):
+    import asyncio
+    from unittest.mock import AsyncMock
+    from dashboard import server
+    monkeypatch.delenv("DASH_DEMO_MODE", raising=False)
+    monkeypatch.setattr(server, "ENGINE_PORT", 0)
+    feeder = AsyncMock()
+    monkeypatch.setattr(server, "mock_feeder", feeder)
+    async def check():
+        async with server.lifespan(app):
+            await asyncio.sleep(0)
+        feeder.assert_not_called()
+    asyncio.run(check())
+
+
+def test_invalid_ip(client):
+    assert client.post("/api/rules", params={"kind": "ip", "value": "999.1.1.1"}).status_code == 400
+
+
+def test_export_format(client):
+    assert client.get("/api/report?format=xml").status_code == 422
+
+
+def test_response_headers(client):
+    assert client.get("/").headers["x-content-type-options"] == "nosniff"
+
+
+def test_ingest_invalid_fields_and_byte_consistency(client):
+    from dashboard.server import DashboardState
+    state = DashboardState()
+    state.ingest({"event": "stats", "total_packets": "invalid"})
+    state.ingest({"event": "app_classified", "five_tuple": {"src_port": "invalid"}})
+    assert not db_manager.get_recent_flows()
+    state.ingest({"event": "app_classified", "bytes": -100})
+    assert db_manager.get_recent_flows()[0]["bytes"] == state.total_bytes == 0
 
 
 def test_api_rules_crud_and_no_duplicates(client):
@@ -139,11 +234,18 @@ def test_prompt_injection_creates_pending_suggestion_only(client, monkeypatch):
 
 
 def test_rule_mutation_requires_api_token_when_set(client, monkeypatch):
+    client.headers.pop("X-API-Token")
     monkeypatch.setenv("DASH_API_TOKEN", "secret-token")
     r = client.post("/api/rules", params={"kind": "ip", "value": "203.0.113.99", "action": "block"})
     assert r.status_code == 401
     r = client.post("/api/rules", params={"kind": "ip", "value": "203.0.113.99", "action": "block"}, headers={"X-API-Token": "secret-token"})
     assert r.status_code == 200
+
+
+def test_rule_mutation_without_configured_token(client, monkeypatch):
+    monkeypatch.delenv("DASH_API_TOKEN")
+    assert client.post("/api/rules", params={"kind": "ip", "value": "192.0.2.3"}).status_code == 503
+    assert not db_manager.get_rules()
 
 
 def test_capture_session_lifecycle(client):

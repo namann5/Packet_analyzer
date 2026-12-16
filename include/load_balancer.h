@@ -83,7 +83,7 @@ private:
     // Statistics
     std::atomic<uint64_t> packets_received_{0};
     std::atomic<uint64_t> packets_dispatched_{0};
-    std::vector<uint64_t> per_fp_counts_;  // Not shared, so no atomics needed
+    std::vector<std::atomic<uint64_t>> per_fp_counts_;
     
     // Thread control
     std::atomic<bool> running_{false};

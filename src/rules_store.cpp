@@ -531,6 +531,11 @@ int64_t RulesStore::addRule(const std::string& type,
         return -1;
     }
 
+    for (const auto& existing : rules_) {
+        if (enabled && existing.enabled && existing.type == t && existing.value == value) {
+            return existing.id;
+        }
+    }
     RuleEntry entry;
     entry.id = next_id_++;
     entry.type = t;
@@ -554,6 +559,9 @@ bool RulesStore::deleteRule(int64_t id) {
 bool RulesStore::setEnabled(int64_t id, bool enabled) {
     for (auto& e : rules_) {
         if (e.id == id) {
+            if (enabled && std::any_of(rules_.begin(), rules_.end(), [&](const RuleEntry& other) {
+                    return other.id != id && other.enabled && other.type == e.type && other.value == e.value;
+                })) return false;
             e.enabled = enabled;
             return true;
         }

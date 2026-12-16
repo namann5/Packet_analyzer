@@ -5,6 +5,8 @@
 // This header provides portable byte-order conversion functions
 
 #include <cstdint>
+#include <cstdlib>
+#include <string>
 
 // Portable byte order conversion
 // Works on any platform without requiring system headers
@@ -52,6 +54,23 @@ inline uint16_t hostToNet16(uint16_t hostValue) {
 // Host to network byte order (32-bit)
 inline uint32_t hostToNet32(uint32_t hostValue) {
     return netToHost32(hostValue);  // Same operation
+}
+
+// Read an environment variable without leaking the platform-specific buffer.
+inline std::string getEnv(const char* name) {
+#ifdef _WIN32
+    char* buf = nullptr;
+    size_t len = 0;
+    if (_dupenv_s(&buf, &len, name) == 0 && buf) {
+        std::string value(buf);
+        free(buf);
+        return value;
+    }
+    return {};
+#else
+    const char* value = std::getenv(name);
+    return value ? std::string(value) : std::string();
+#endif
 }
 
 } // namespace PortableNet

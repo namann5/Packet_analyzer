@@ -193,7 +193,7 @@ def test_dashboard_state_preserves_zero_and_rejects_bad_byte_counts():
 # ============================================================================
 
 def test_api_stats():
-    client = TestClient(app)
+    client = TestClient(app, client=("127.0.0.1", 12345))
     state.ingest({
         "event": "app_classified",
         "app": "Google",
@@ -210,7 +210,7 @@ def test_api_stats():
 
 
 def test_api_connections():
-    client = TestClient(app)
+    client = TestClient(app, client=("127.0.0.1", 12345))
     state.ingest({
         "event": "app_classified",
         "app": "YouTube",
@@ -227,7 +227,7 @@ def test_api_connections():
 
 
 def test_api_blocked():
-    client = TestClient(app)
+    client = TestClient(app, client=("127.0.0.1", 12345))
     state.ingest({
         "event": "app_classified",
         "app": "YouTube",
@@ -245,7 +245,7 @@ def test_api_blocked():
 
 
 def test_api_events():
-    client = TestClient(app)
+    client = TestClient(app, client=("127.0.0.1", 12345))
     state.ingest({
         "event": "anomaly",
         "type": "SYN_FLOOD",
@@ -261,7 +261,7 @@ def test_api_events():
 
 
 def test_root_endpoint():
-    client = TestClient(app)
+    client = TestClient(app, client=("127.0.0.1", 12345))
     res = client.get("/")
     assert res.status_code == 200
     assert "text/html" in res.headers.get("content-type", "")
@@ -273,7 +273,7 @@ def test_root_endpoint():
 # ============================================================================
 
 def test_api_report_html():
-    client = TestClient(app)
+    client = TestClient(app, client=("127.0.0.1", 12345))
     state.ingest({
         "event": "app_classified",
         "app": "Google",
@@ -326,7 +326,7 @@ def _extract_pdf_text(pdf_bytes: bytes) -> str:
 
 
 def test_api_report_pdf():
-    client = TestClient(app)
+    client = TestClient(app, client=("127.0.0.1", 12345))
     state.ingest({
         "event": "app_classified",
         "app": "Google",
@@ -403,7 +403,7 @@ def test_handle_engine_connection_stream():
 # ============================================================================
 
 def test_websocket_endpoint():
-    client = TestClient(app)
+    client = TestClient(app, client=("127.0.0.1", 12345))
     state.ingest({
         "event": "app_classified",
         "app": "DNS",
@@ -532,7 +532,7 @@ def test_dashboard_state_security_alert_malicious_domain():
 
 
 def test_api_stats_vpn_and_malicious_fields():
-    client = TestClient(app)
+    client = TestClient(app, client=("127.0.0.1", 12345))
     state.ingest({
         "event": "security_alert",
         "alert_type": "VPN_DETECTED",
@@ -572,7 +572,7 @@ def test_issue_9_engine_anomaly_and_block_ipc_propagation():
     /api/events (PORT_SCAN, SYN_FLOOD, DNS_TUNNEL), and
     /api/blocked (MALICIOUS blocks).
     """
-    client = TestClient(app)
+    client = TestClient(app, client=("127.0.0.1", 12345))
 
     # 1. Anomaly event: PORT_SCAN (contract §4.2)
     state.ingest({
@@ -725,7 +725,7 @@ def test_issue_9_handle_engine_connection_streaming():
 # ============================================================================
 
 def test_issue_20_ui_structure_accessibility_and_no_conflict_markers():
-    client = TestClient(app)
+    client = TestClient(app, client=("127.0.0.1", 12345))
 
     res_html = client.get("/")
     assert res_html.status_code == 200
@@ -771,7 +771,7 @@ def test_issue_20_ui_structure_accessibility_and_no_conflict_markers():
     assert "niceCeil" in res_js.text
     assert "escapeHtml" in res_js.text
     assert "security_alert" in res_js.text
-    assert "transportProto" in src_js if False else "transportProto" in res_js.text
+    assert "transportProto" in res_js.text
     assert "footerPauseBtn" in res_js.text
     assert "s-malicious" in res_js.text
     assert "s-vpn" in res_js.text
@@ -851,7 +851,7 @@ if (elements["alert-feed-list"].children.some(li => li.innerHTML.includes("<img"
 
 
 def test_issue_20_reports_empty_states_and_alerts_alignment():
-    client = TestClient(app)
+    client = TestClient(app, client=("127.0.0.1", 12345))
 
     # Empty state HTML & PDF reports
     empty_html = client.get("/api/report?format=html")
@@ -953,7 +953,7 @@ def test_issue_20_handle_engine_connection_broadcasts_security_alert():
 
 def test_health_endpoint():
     """Verify Issue #15: GET /health returns 200 with uptime and IPC/engine status."""
-    client = TestClient(app)
+    client = TestClient(app, client=("127.0.0.1", 12345))
     for _ in range(3):
         res = client.get("/health")
         assert res.status_code == 200
@@ -1118,7 +1118,7 @@ def test_issue_18_ws_broadcasts_anomaly_and_security_alert():
 
 def test_issue_18_ws_reconnect_and_app_js_dedup():
     """Verify WS reconnect resumes cleanly and app.js uses pollEvents as reconnect/fallback."""
-    client = TestClient(app)
+    client = TestClient(app, client=("127.0.0.1", 12345))
 
     with client.websocket_connect("/ws") as ws1:
         snap1 = ws1.receive_json()
@@ -1318,7 +1318,7 @@ def test_issue_18_mock_feeder_broadcasts_anomaly_with_id():
 
 def test_issue_19_stage04_cards_and_badge_styles():
     """Verify Stage 04 stat cards, pills, and MALICIOUS/VPN_DETECTED badge styles exist cleanly."""
-    client = TestClient(app)
+    client = TestClient(app, client=("127.0.0.1", 12345))
     res = client.get("/")
     assert res.status_code == 200
     body = res.text
@@ -1347,7 +1347,7 @@ def test_issue_9_ipc_regression_anomaly_and_block():
     from fastapi.testclient import TestClient
     from dashboard.server import app as dashboard_app, state
 
-    client = TestClient(dashboard_app)
+    client = TestClient(dashboard_app, client=("127.0.0.1", 12345))
 
     # Ingest events simulating IPC bridge delivery from C++ engine
     state.ingest({

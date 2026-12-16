@@ -14,16 +14,22 @@ Features:
 - Endpoints: POST /api/ai/ask {question}, GET /api/ai/summary
 """
 
+import asyncio
 import json
 import os
 import re
-import time
-from typing import Any, Dict, List, Optional
+import sys
+from typing import Any, List
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter
 from fastapi.responses import JSONResponse
 
+
 def _srv():
+    main = sys.modules.get("__main__")
+    main_file = str(getattr(main, "__file__", "")).replace("\\", "/")
+    if main_file.endswith("/dashboard/server.py") and hasattr(main, "get_ai_stats"):
+        return main
     import dashboard.server as srv
     return srv
 
@@ -34,15 +40,28 @@ router = APIRouter(prefix="/api/ai", tags=["ai_analyst"])
 # Provider configuration
 # ---------------------------------------------------------------------------
 
-LLM_PROVIDER = os.getenv("LLM_PROVIDER", "groq").strip().lower()
+def _env_nonempty(*names: str, default: str = "") -> str:
+    """Return the first non-empty environment value, otherwise ``default``."""
+    for name in names:
+        value = os.getenv(name, "").strip()
+        if value:
+            return value
+    return default
+
+
+LLM_PROVIDER = _env_nonempty("LLM_PROVIDER", default="groq").lower()
 
 GROQ_BASE_URL = os.getenv("GROQ_BASE_URL", "https://api.groq.com/openai/v1").rstrip("/")
 GROQ_API_KEY_ENV = "GROQ_API_KEY"
-GROQ_MODEL = os.getenv("LLM_MODEL", os.getenv("GROQ_MODEL", "llama-3.1-8b-instant")).strip()
+GROQ_MODEL = _env_nonempty("LLM_MODEL", "GROQ_MODEL", default="llama-3.1-8b-instant")
 
 OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434/v1").rstrip("/")
-OLLAMA_API_KEY = os.getenv("OLLAMA_API_KEY", "ollama")
-OLLAMA_MODEL = os.getenv("LLM_MODEL", os.getenv("OLLAMA_MODEL", "llama3.1")).strip()
+OLLAMA_MODEL = _env_nonempty("LLM_MODEL", "OLLAMA_MODEL", default="llama3.1")
+
+
+def _ollama_headers() -> dict[str, str]:
+    key = _env_nonempty("OLLAMA_API_KEY")
+    return {"Authorization": f"Bearer {key}"} if key else {}
 
 # ---------------------------------------------------------------------------
 # Token usage tracking (for truncation)
@@ -121,11 +140,19 @@ def fallback_analyst(events: List[dict], stats: dict) -> dict:
             }
         )
     elif alert_type == "DNS_TUNNEL":
+        detail = most_severe.get("detail")
+        if isinstance(detail, str):
+            try:
+                detail = json.loads(detail)
+            except (json.JSONDecodeError, ValueError):
+                detail = {}
+        detail = detail if isinstance(detail, dict) else {}
+        info = detail.get("info", "unknown")
         suggestions.append(
             {
                 "kind": "domain",
-                "value": most_severe.get("detail", {}).get("info", "unknown"),
-                "reason": f"DNS tunnelling suspected: {most_severe['detail'].get('info', 'unknown')}",
+                "value": info,
+                "reason": f"DNS tunnelling suspected: {info}",
             }
         )
     else:
@@ -213,21 +240,22 @@ class LLMConfigError(RuntimeError):
 
 
 def get_effective_llm_config() -> dict[str, str]:
-    provider = os.getenv("LLM_PROVIDER", LLM_PROVIDER).strip().lower()
+    """Single source of truth for provider, model, and base URL."""
+    provider = _env_nonempty("LLM_PROVIDER", default=LLM_PROVIDER).lower()
     if provider == "groq":
-        model = os.getenv("LLM_MODEL", os.getenv("GROQ_MODEL", GROQ_MODEL)).strip()
+        model = _env_nonempty("LLM_MODEL", "GROQ_MODEL", default=GROQ_MODEL)
         return {"provider": "groq", "model": model, "base_url": GROQ_BASE_URL}
     if provider == "ollama":
-        model = os.getenv("LLM_MODEL", os.getenv("OLLAMA_MODEL", OLLAMA_MODEL)).strip()
+        model = _env_nonempty("LLM_MODEL", "OLLAMA_MODEL", default=OLLAMA_MODEL)
         return {"provider": "ollama", "model": model, "base_url": OLLAMA_BASE_URL}
-    return {"provider": provider, "model": os.getenv("LLM_MODEL", ""), "base_url": ""}
+    return {"provider": provider, "model": _env_nonempty("LLM_MODEL"), "base_url": ""}
 
 
-def _groq_available_models(api_key: str) -> list[str]:
+def _groq_available_models(api_key: str, base_url: str = GROQ_BASE_URL) -> list[str]:
     import httpx
 
     with httpx.Client(timeout=15) as client:
-        resp = client.get(f"{GROQ_BASE_URL}/models", headers={"Authorization": f"Bearer {api_key}"})
+        resp = client.get(f"{base_url}/models", headers={"Authorization": f"Bearer {api_key}"})
         if resp.status_code != 200:
             return []
         data = resp.json()
@@ -239,7 +267,7 @@ def _groq_available_models(api_key: str) -> list[str]:
     return models
 
 
-def _call_groq(messages: list) -> dict | None:
+def _call_groq(messages: list, cfg: dict[str, str] | None = None) -> dict | None:
     """Call Groq LLM and return parsed JSON response, or None on failure."""
     import httpx
 
@@ -247,7 +275,7 @@ def _call_groq(messages: list) -> dict | None:
     if not api_key:
         return None
 
-    cfg = get_effective_llm_config()
+    cfg = cfg or get_effective_llm_config()
     model = cfg["model"]
     payload = {
         "model": model,
@@ -258,9 +286,9 @@ def _call_groq(messages: list) -> dict | None:
     headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
     try:
         with httpx.Client(timeout=30) as client:
-            resp = client.post(f"{GROQ_BASE_URL}/chat/completions", json=payload, headers=headers)
+            resp = client.post(f"{cfg['base_url']}/chat/completions", json=payload, headers=headers)
             if resp.status_code == 404:
-                available = _groq_available_models(api_key)
+                available = _groq_available_models(api_key, cfg["base_url"])
                 llama = [m for m in available if "llama" in m.lower()]
                 hint = f" Available Llama models: {', '.join(llama[:8])}" if llama else ""
                 raise LLMConfigError(f"Groq model '{model}' not found or inaccessible.{hint}")
@@ -285,18 +313,19 @@ def _call_groq(messages: list) -> dict | None:
         return None
 
 
-def _call_ollama(messages: list) -> dict | None:
+def _call_ollama(messages: list, cfg: dict[str, str] | None = None) -> dict | None:
     """Call Ollama LLM and return parsed JSON response, or None on failure."""
     import httpx
 
+    cfg = cfg or get_effective_llm_config()
     try:
         payload = {
-            "model": OLLAMA_MODEL,
+            "model": cfg["model"],
             "messages": messages,
             "options": {"temperature": 0.2},
         }
         with httpx.Client(timeout=30) as client:
-            resp = client.post(f"{OLLAMA_BASE_URL}/chat/completions", json=payload)
+            resp = client.post(f"{cfg['base_url']}/chat/completions", json=payload, headers=_ollama_headers())
             if resp.status_code != 200:
                 return None
             data = resp.json()
@@ -319,11 +348,13 @@ def _call_ollama(messages: list) -> dict | None:
 
 
 def _call_llm(messages: list) -> dict | None:
-    """Dispatch to the configured LLM provider."""
-    if LLM_PROVIDER.lower() == "ollama":
-        return _call_ollama(messages)
-    # default: groq
-    return _call_groq(messages)
+    """Dispatch through the single effective provider configuration."""
+    cfg = get_effective_llm_config()
+    if cfg["provider"] == "groq":
+        return _call_groq(messages, cfg)
+    if cfg["provider"] == "ollama":
+        return _call_ollama(messages, cfg)
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -418,10 +449,15 @@ async def run_analyst_step(
     # Build messages for LLM
     messages = _build_messages(question, events, stats)
 
-    # Call LLM
-    llm_result = _call_llm(messages)
+    # Blocking LLM I/O runs off the event loop. Provider configuration errors
+    # are treated as unavailability so the fallback analyst still answers.
+    try:
+        llm_result = await asyncio.to_thread(_call_llm, messages)
+    except LLMConfigError as exc:
+        result = fallback_analyst(events, stats)
+        result["fallback_reason"] = str(exc)
+        return result
     if llm_result is None:
-        # Fallback
         return fallback_analyst(events, stats)
 
     # If the LLM returned a proper JSON dict with answer/suggestions, use it
@@ -473,36 +509,46 @@ __all__ = [
 ]
 
 
-def check_llm_health() -> dict[str, Any]:
-    """Best-effort provider health probe. Never raises for expected unavailability."""
+async def check_llm_health() -> dict[str, Any]:
+    """Best-effort async provider probe. Never raises for expected outages."""
     import httpx
 
     cfg = get_effective_llm_config()
-    provider = cfg.get("provider", "")
-    model = cfg.get("model", "")
+    provider, model, base = cfg["provider"], cfg["model"], cfg["base_url"]
+
+    def result(reachable: bool, detail: str) -> dict[str, Any]:
+        return {"provider": provider, "model": model, "reachable": reachable, "detail": detail}
+
     try:
-        if provider == "groq":
-            api_key = os.getenv(GROQ_API_KEY_ENV)
-            if not api_key:
-                return {"provider": provider, "model": model, "reachable": False, "detail": "GROQ_API_KEY not set"}
-            with httpx.Client(timeout=10) as client:
-                resp = client.get(f"{GROQ_BASE_URL}/models", headers={"Authorization": f"Bearer {api_key}"})
-            if resp.status_code == 200:
+        async with httpx.AsyncClient(timeout=10) as client:
+            if provider == "groq":
+                key = os.getenv(GROQ_API_KEY_ENV)
+                if not key:
+                    return result(False, "GROQ_API_KEY not set")
+                resp = await client.get(f"{base}/models", headers={"Authorization": f"Bearer {key}"})
+                if resp.status_code != 200:
+                    return result(False, f"Groq API status {resp.status_code}")
                 data = resp.json()
                 ids = [str(x.get("id")) for x in data.get("data", []) if isinstance(x, dict) and x.get("id")]
                 if model and ids and model not in ids:
                     llama = [m for m in ids if "llama" in m.lower()]
                     hint = f" Available Llama models: {', '.join(llama[:8])}" if llama else ""
-                    return {"provider": provider, "model": model, "reachable": False, "detail": f"Configured model not found.{hint}"}
-                return {"provider": provider, "model": model, "reachable": True, "detail": "Groq models endpoint reachable"}
-            return {"provider": provider, "model": model, "reachable": False, "detail": f"Groq API status {resp.status_code}"}
-        if provider == "ollama":
-            base = OLLAMA_BASE_URL.removesuffix("/v1")
-            with httpx.Client(timeout=5) as client:
-                resp = client.get(f"{base}/api/tags")
-            if resp.status_code == 200:
-                return {"provider": provider, "model": model, "reachable": True, "detail": "Ollama reachable"}
-            return {"provider": provider, "model": model, "reachable": False, "detail": f"Ollama status {resp.status_code}"}
-        return {"provider": provider, "model": model, "reachable": False, "detail": f"Unknown provider '{provider}'"}
+                    return result(False, f"Configured model not found.{hint}")
+                return result(True, "Groq models endpoint reachable")
+            if provider == "ollama":
+                resp = await client.get(
+                    f"{base.removesuffix('/v1')}/api/tags", headers=_ollama_headers()
+                )
+                if resp.status_code != 200:
+                    return result(False, f"Ollama status {resp.status_code}")
+                data = resp.json()
+                names = []
+                for item in data.get("models", []) if isinstance(data, dict) else []:
+                    if isinstance(item, dict) and item.get("name"):
+                        names.append(str(item["name"]))
+                if model and names and model.split(":")[0] not in {n.split(":")[0] for n in names}:
+                    return result(False, f"Configured model not installed. Available: {', '.join(names[:8])}")
+                return result(True, "Ollama reachable")
+            return result(False, f"Unknown provider '{provider}'")
     except Exception as exc:
-        return {"provider": provider, "model": model, "reachable": False, "detail": f"{type(exc).__name__}: {str(exc)[:120]}"}
+        return result(False, f"{type(exc).__name__}: {str(exc)[:120]}")

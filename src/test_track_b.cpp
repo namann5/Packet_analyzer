@@ -1,6 +1,9 @@
 #include <iostream>
 #include <cstdlib>
 #include <cmath>
+#include <filesystem>
+#include <fstream>
+#include <random>
 #include <vector>
 #include <string>
 #include "anomaly_detector.h"
@@ -371,8 +374,23 @@ void testBlocklistValidationAndBounds() {
 
     // 3. Staleness check
     int days_old = 0;
-    // Current data/urlhaus_sample.txt has today's date (2026-11-03) -> not stale
-    CHECK(!Blocklist::checkStaleness("data/urlhaus_sample.txt", 7, &days_old));
+    namespace fs = std::filesystem;
+    auto directory = fs::temp_directory_path() / ("dpi-staleness-" + std::to_string(std::random_device{}()));
+    if (!fs::create_directory(directory)) {
+        CHECK(false);
+        return;
+    }
+    auto fixture = directory / "feed.txt";
+    std::ofstream(fixture) << "sample.example\n";
+    auto now = fs::file_time_type::clock::now();
+    fs::last_write_time(fixture, now - std::chrono::hours(36));
+    CHECK(!Blocklist::checkStaleness(fixture.string(), 7, &days_old));
+    CHECK(days_old == 1);
+    fs::last_write_time(fixture, now - std::chrono::hours(204));
+    CHECK(Blocklist::checkStaleness(fixture.string(), 7, &days_old));
+    CHECK(days_old == 8);
+    fs::remove(fixture);
+    fs::remove(directory);
 
     if (g_failures == failures_before) {
         std::cout << "  PASS: Blocklist Domain Validation, Bounded Capacity & Staleness\n";

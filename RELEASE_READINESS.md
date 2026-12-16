@@ -1,0 +1,17 @@
+# Release readiness
+
+Current readiness is recorded in the December 16 release-gate matrix. The original worker-count enforcement discrepancy now has a passing per-packet regression. [December 16 release gates](RELEASE_GATE_MATRIX.md)
+
+**Verdict: NO-GO.** Windows builds and local regression suites pass. Replaying the same 77,000 packets produced different enforcement totals at one and four workers. Its operational significance, expected ordering semantics and classifier accuracy remain unresolved.
+
+| Priority | Gate | Current evidence / exit criterion |
+|---|---|---|
+| P0 | Enforcement correctness | Compare per-packet decisions against a labeled, timestamp-monotonic fixture across worker counts. Explain or fix divergence. |
+| P0 | Release pipeline | .github/workflows/release.yml depends on reusable CI, stages executables and runs a PCAP smoke before publishing. Obtain passing Linux, macOS and Windows runs and inspect staged artifacts. |
+| P1 | Security | Verify external identity boundary, diagnostics for dependencies and reliable rejection across mutation and IPC paths. |
+| P1 | Reliability | Exercise native memory/race diagnostics, sustained telemetry with simultaneous reads, engine restart and database/provider failure recovery. |
+| P1 | Browser | Complete cross-engine accessibility and authenticated end-to-end workflow evidence. |
+| P1 | Capacity | Agree service budgets using observed latency above 50 clients and indexed write cost. Verify under representative mixed load. |
+| P2 | Coverage | Expand native and UI coverage instrumentation and publish actual line and branch totals. |
+
+The release pipeline changes are local. No commit, push, tag, release or production migration was performed. No rollback rehearsal or hosted CI outcome was observed.

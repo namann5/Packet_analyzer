@@ -10,6 +10,12 @@ FastAPI server that:
 from __future__ import annotations
 
 import asyncio
+import base64
+import binascii
+import hmac
+import ipaddress
+import secrets
+from typing import Literal
 import sqlite3
 import re
 import collections
@@ -127,12 +133,40 @@ class DashboardState:
     # Ingest an event from the C++ engine (§4.2 schema) or mock generator
     # ------------------------------------------------------------------
 
-    def ingest(self, event: Any) -> None:
+    def ingest(self, event: Any) -> bool | None:
         # Require dictionary before processing so malformed JSON does not raise AttributeError
         if not isinstance(event, dict):
             return
 
         kind = event.get("event")
+        counters = ("total_packets", "total_bytes", "blocked_total", "scan_alerts",
+                    "syn_flood_alerts", "dns_tunnel_alerts", "malicious_domain_blocks",
+                    "vpn_detections", "vpn_blocks")
+        if kind == "stats" or ("total_packets" in event and "total_bytes" in event):
+            if any(type(event[k]) is not int or not 0 <= event[k] < 2**63
+                   for k in counters if k in event):
+                return
+            rate = event.get("throughput_bps", 0)
+            if type(rate) not in (int, float) or not 0 <= rate < 2**63:
+                return
+            for key in ("app_breakdown", "blocked_reasons"):
+                values = event.get(key, {})
+                if not isinstance(values, dict) or any(type(v) is not int or not 0 <= v < 2**63 for v in values.values()):
+                    return
+        if kind in ("app_classified", "anomaly", "security_alert"):
+            ft = event.get("five_tuple", {})
+            if not isinstance(ft, dict) or not isinstance(event.get("detail", {}), (str, dict)):
+                return
+            if any(type(ft[k]) is not int or not 0 <= ft[k] <= 65535 for k in ("src_port", "dst_port") if k in ft):
+                return
+        if kind == "app_classified":
+            size = next((event[k] for k in ("bytes", "length", "packet_len", "size")
+                         if event.get(k) is not None), DEFAULT_PACKET_BYTES)
+            try:
+                size = max(0, int(size))
+            except (TypeError, ValueError, OverflowError):
+                size = DEFAULT_PACKET_BYTES
+            event = {**event, "bytes": size if size < 2**63 else DEFAULT_PACKET_BYTES}
 
         # Persist events to database for persistence requirements
         db_session_id = _engine_session_id or 1
@@ -221,7 +255,7 @@ class DashboardState:
                 self.vpn_detections = int(event["vpn_detections"])
             if "vpn_blocks" in event:
                 self.vpn_blocks = int(event["vpn_blocks"])
-            return
+            return True
 
         if kind == "app_classified":
             self.total_packets += 1
@@ -286,6 +320,8 @@ class DashboardState:
             # IMPORTANT: Do NOT increment self.blocked_total or self.blocked_reasons here!
             # The blocked_total and blocked_reasons metrics are updated exclusively by the
             # app_classified or stats frames. This strictly prevents double-counting.
+
+        return kind in ("app_classified", "anomaly", "security_alert")
 
     def stats_snapshot(self) -> dict:
         """Calculates throughput against current wall-clock time so rate drops to 0
@@ -466,6 +502,48 @@ async def shutdown_ipc_and_children() -> None:
 
 async def handle_engine_connection(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
     """Handles an incoming connection from the C++ DPI engine."""
+    key = os.getenv("DPI_IPC_KEY", "").encode()
+    protected = os.getenv("DASH_MODE", "").lower() == "production" or os.getenv(
+        "DASH_HOST", "127.0.0.1") not in {"127.0.0.1", "::1", "localhost"}
+    if not key:
+        if protected:
+            writer.close()
+            await writer.wait_closed()
+            return
+        await _consume_engine_frames(reader.read, writer)
+        return
+    challenge = secrets.token_hex(32).encode()
+    sequence = 0
+
+    async def verified_frame(_size):
+        nonlocal sequence
+        raw = await reader.readline()
+        if not raw:
+            return b""
+        tag, sep, line = raw.partition(b" ")
+        if not sep or len(tag) != 64 or len(line) > MAX_IPC_FRAME_SIZE or not line.endswith(b"\n"):
+            raise ValueError("Invalid telemetry frame")
+        message = challenge + b":" + str(sequence).encode() + b":" + line
+        expected = hmac.new(key, message, "sha256").hexdigest().encode()
+        if not hmac.compare_digest(tag, expected):
+            raise ValueError("Invalid telemetry signature")
+        sequence += 1
+        return line
+
+    try:
+        writer.write(challenge + b"\n")
+        await writer.drain()
+        first = await asyncio.wait_for(verified_frame(0), timeout=3)
+        if first:
+            await _consume_engine_frames(verified_frame, writer, first)
+    except (ValueError, OSError, TimeoutError):
+        pass
+    finally:
+        writer.close()
+        await writer.wait_closed()
+
+
+async def _consume_engine_frames(read, writer, first=b"") -> None:
     global _engine_session_id
     peer = writer.get_extra_info("peername")
     print(f"[ipc] C++ engine connected from {peer}")
@@ -478,7 +556,8 @@ async def handle_engine_connection(reader: asyncio.StreamReader, writer: asyncio
     buf = b""
     try:
         while True:
-            chunk = await reader.read(4096)
+            chunk = first or await read(4096)
+            first = b""
             if not chunk:
                 break
             buf += chunk
@@ -495,14 +574,14 @@ async def handle_engine_connection(reader: asyncio.StreamReader, writer: asyncio
                     try:
                         event = json.loads(line)
                         if isinstance(event, dict):
-                            state.ingest(event)
-                            if manager._clients and event.get("event") in (
+                            accepted = state.ingest(event)
+                            if accepted and manager._clients and event.get("event") in (
                                 "anomaly",
                                 "app_classified",
                                 "security_alert",
                             ):
                                 await manager.broadcast(event)
-                    except (json.JSONDecodeError, UnicodeDecodeError):
+                    except (ValueError, UnicodeDecodeError, RecursionError):
                         pass
     except (OSError, asyncio.IncompleteReadError):
         pass
@@ -530,7 +609,7 @@ async def ipc_bridge() -> None:
     global _ipc_server
     try:
         server = await asyncio.start_server(
-            handle_engine_connection, ENGINE_HOST, ENGINE_PORT
+            handle_engine_connection, ENGINE_HOST, ENGINE_PORT, limit=MAX_IPC_FRAME_SIZE + 65
         )
         _ipc_server = server
         print(f"[ipc] Dashboard listening for C++ engine on {ENGINE_HOST}:{ENGINE_PORT}")
@@ -546,6 +625,8 @@ async def ipc_bridge() -> None:
             except Exception:
                 pass
     except OSError:
+        if os.getenv("DPI_IPC_KEY") or os.getenv("DASH_MODE", "").lower() == "production":
+            raise
         # Fallback if an engine is already running as a server on ENGINE_PORT
         print(f"[ipc] Port {ENGINE_PORT} in use; attempting outbound client connection...")
         while True:
@@ -622,26 +703,66 @@ async def ws_broadcaster() -> None:
 async def lifespan(app: FastAPI):
     global _start_time
     _start_time = time.monotonic()
-    initialize_db()
+    db_manager.init_db()
     # Start background tasks
     bridge_task = asyncio.create_task(ipc_bridge())
-    mock_task = asyncio.create_task(mock_feeder())
+    mock_tasks = [asyncio.create_task(mock_feeder())] if os.getenv("DASH_DEMO_MODE") == "1" else []
     broadcast_task = asyncio.create_task(ws_broadcaster())
     try:
         yield
     finally:
         bridge_task.cancel()
-        mock_task.cancel()
+        for task in mock_tasks:
+            task.cancel()
         broadcast_task.cancel()
         # Close active engine connections and IPC server first so ipc_bridge's
         # server.wait_closed() does not deadlock waiting on open engine sockets.
         await shutdown_ipc_and_children()
         await asyncio.gather(
-            bridge_task, mock_task, broadcast_task, return_exceptions=True
+            bridge_task, *mock_tasks, broadcast_task, return_exceptions=True
         )
 
 
 app = FastAPI(title="Packet Analyzer Dashboard", lifespan=lifespan)
+
+def _protected_dashboard(scope) -> bool:
+    if os.getenv("DASH_MODE", "").lower() == "production":
+        return True
+    host = os.getenv("DASH_HOST", "127.0.0.1")
+    if host not in {"127.0.0.1", "::1", "localhost"}:
+        return True
+    peer = scope.client
+    if peer is None:
+        return True
+    try:
+        return not ipaddress.ip_address(peer.host).is_loopback
+    except ValueError:
+        return True
+
+
+def _reader_authenticated(scope) -> bool:
+    password = os.getenv("DASH_READER_PASSWORD", "")
+    scheme, _, value = scope.headers.get("authorization", "").partition(" ")
+    if not password or scheme.lower() != "basic":
+        return False
+    try:
+        credentials = base64.b64decode(value, validate=True)
+    except (ValueError, binascii.Error):
+        return False
+    return secrets.compare_digest(credentials, b"reader:" + password.encode())
+
+
+@app.middleware("http")
+async def security_headers(request, call_next):
+    if _protected_dashboard(request) and not _reader_authenticated(request):
+        response = Response(status_code=401, headers={"WWW-Authenticate": 'Basic realm="Packet Analyzer"'})
+    else:
+        response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Content-Security-Policy"] = "frame-ancestors 'none'; object-src 'none'; base-uri 'self'"
+    return response
 
 _cors_origins = [o.strip() for o in os.getenv("DASH_CORS_ORIGINS", "http://127.0.0.1:8000,http://localhost:8000,http://127.0.0.1:5173,http://localhost:5173").split(",") if o.strip()]
 app.add_middleware(
@@ -717,12 +838,12 @@ DISALLOWED_VALUE_RE = re.compile(r"[|&;$`<>'\"\\]")
 def _require_rule_auth(request: Request) -> None:
     token = os.getenv("DASH_API_TOKEN", "").strip()
     if not token:
-        return
+        raise HTTPException(status_code=503, detail="Configure DASH_API_TOKEN to manage rules")
     provided = request.headers.get("x-api-token", "").strip()
     auth = request.headers.get("authorization", "")
     if auth.lower().startswith("bearer "):
         provided = provided or auth[7:].strip()
-    if provided != token:
+    if not secrets.compare_digest(provided.encode(), token.encode()):
         raise HTTPException(status_code=401, detail="Unauthorized")
 
 
@@ -734,6 +855,11 @@ def _validate_rule(kind: str, value: str, action: str = "block") -> tuple[str, s
         raise HTTPException(status_code=400, detail=f"Invalid rule kind: {kind}. Valid: {sorted(VALID_RULE_KINDS)}")
     if not value:
         raise HTTPException(status_code=400, detail="Rule value is required")
+    if kind == "ip":
+        try:
+            value = str(ipaddress.ip_address(value))
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Invalid IP address")
     if DISALLOWED_VALUE_RE.search(value):
         raise HTTPException(status_code=400, detail="Invalid value: contains disallowed characters")
     if action not in VALID_RULE_ACTIONS:
@@ -793,11 +919,8 @@ async def approve_rule(
     conn = db_manager.get_db_connection()
     try:
         cur = conn.cursor()
-        cur.execute(
-            "INSERT INTO rules (kind, value, action, source, active, created_at) VALUES (?, ?, 'block', 'ai_approved', 1, CURRENT_TIMESTAMP)",
-            (kind, value),
-        )
-        rule_id = cur.lastrowid
+        cur.execute("BEGIN IMMEDIATE")
+        rule_id = db_manager.ensure_active_rule(cur, kind, value, "block", "ai_approved")
         cur.execute(
             "UPDATE rule_suggestions SET status='approved', decided_at=CURRENT_TIMESTAMP WHERE kind=? AND value=? AND status='pending'",
             (kind, value),
@@ -956,6 +1079,13 @@ async def ai_health_check() -> dict[str, Any]:
 
 @app.websocket("/ws")
 async def websocket_endpoint(ws: WebSocket) -> None:
+    if _protected_dashboard(ws) and not _reader_authenticated(ws):
+        await ws.close(code=1008)
+        return
+    origin = ws.headers.get("origin")
+    if origin and origin not in _cors_origins:
+        await ws.close(code=1008)
+        return
     await manager.connect(ws)
     try:
         # Send an immediate snapshot so the client doesn't wait 1 s
@@ -1324,7 +1454,7 @@ def _render_html_report() -> str:
 
 
 @app.get("/api/report")
-async def export_report(format: str = "html"):
+async def export_report(format: Literal["html", "pdf"] = "html"):
     """
     Export a snapshot report.
     ?format=html  → HTML file download

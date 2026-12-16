@@ -1495,7 +1495,7 @@ body {
         Auto-scroll
       </label>
     </div>
-    <div class="pkt-table-wrap" id="pkt-table-wrap">
+    <div class="pkt-table-wrap" id="pkt-table-wrap" role="region" aria-label="Packet stream table" tabindex="0">
       <table class="pkt-table" aria-label="Classified packet flows">
         <thead>
           <tr>
@@ -1525,7 +1525,7 @@ body {
       <button type="button" class="playback-btn" id="footer-pause-btn" aria-pressed="false" aria-label="Pause live feed" title="Toggle pause" onclick="togglePause()">⏸</button>
       <button type="button" class="playback-btn" aria-label="Jump to oldest buffered packet" title="Oldest packet" onclick="jumpToBottom()">▶|</button>
       <span style="font-size:10px">Buffer</span>
-      <div class="buffer-bar-wrap" aria-label="Ring buffer fill">
+      <div class="buffer-bar-wrap" role="meter" aria-valuenow="0" aria-valuemin="0" aria-valuemax="100" aria-label="Ring buffer fill">
         <div class="buffer-bar-fill" id="footer-buffer-bar"></div>
       </div>
       <span style="font-size:10px" id="footer-packet-rate">0 pkts/s</span>
@@ -1535,7 +1535,7 @@ body {
   </section>
 
   <!-- Resizable Divider -->
-  <div class="resize-handle" id="resize-handle" role="separator" aria-orientation="vertical" aria-label="Resize packet stream and telemetry panels" tabindex="0"></div>
+  <div class="resize-handle" id="resize-handle" role="separator" aria-controls="pkt-panel" aria-valuenow="50" aria-orientation="vertical" aria-label="Resize packet stream and telemetry panels" tabindex="0"></div>
 
   <!-- Right: Active Security Alerts + Charts / Network Map -->
   <div class="right-panel">

@@ -75,11 +75,12 @@ void FastPathProcessor::stop() {
 }
 
 void FastPathProcessor::run() {
-    while (running_) {
+    while (true) {
         // Get packet from input queue
         auto job_opt = input_queue_.popWithTimeout(std::chrono::milliseconds(100));
         
         if (!job_opt) {
+            if (input_queue_.isShutdown() && input_queue_.empty()) break;
             // Periodically cleanup stale connections
             conn_tracker_.cleanupStale(std::chrono::seconds(300));
             continue;
@@ -105,8 +106,9 @@ void FastPathProcessor::run() {
 }
 
 PacketAction FastPathProcessor::processPacket(PacketJob& job) {
-    // Track B: Port Scan and SYN Flood Anomaly Detection
-    if (anomaly_detector_ && anomaly_detector_->processPacket(job)) {
+    // Stateful anomaly decisions are attached by the ordered capture reader.
+    if (job.anomaly_drop) {
+        if (job.trace) job.decision_reason = "ANOMALY";
         if (engine_stats_) {
             engine_stats_->blocked_total++;
         }
@@ -122,10 +124,18 @@ PacketAction FastPathProcessor::processPacket(PacketJob& job) {
         return PacketAction::FORWARD;
     }
 
+    auto recordDecision = [&]() {
+        if (job.trace) {
+            job.classification = conn->app_type;
+            job.decision_reason = conn->block_reason;
+            job.matched_rule = conn->matched_rule;
+        }
+    };
     // Refresh activity before every security check, including already blocked
     // flows, so active traffic is not evicted as stale state.
     conn_tracker_.updateConnection(conn, job.data.size(), true);
     if (conn->state == ConnectionState::BLOCKED) {
+        recordDecision();
         return PacketAction::DROP;
     }
     if (job.tuple.protocol == 6) {
@@ -180,6 +190,8 @@ PacketAction FastPathProcessor::processPacket(PacketJob& job) {
                         ipc_emitter_->emitAppClassified(
                             job.tuple, appTypeToString(vpn_app), true, "VPN_DETECTED", job.data.size());
                     }
+                    conn->block_reason = "VPN";
+                    recordDecision();
                     return PacketAction::DROP;
                 } else {
                     // Flag-only mode: connection is marked CLASSIFIED and forwarded without blocking counters
@@ -200,6 +212,7 @@ PacketAction FastPathProcessor::processPacket(PacketJob& job) {
     }
 
     if (conn->state == ConnectionState::BLOCKED) {
+        recordDecision();
         return PacketAction::DROP;
     }
 
@@ -209,11 +222,13 @@ PacketAction FastPathProcessor::processPacket(PacketJob& job) {
     }
 
     if (conn->state == ConnectionState::BLOCKED) {
+        recordDecision();
         return PacketAction::DROP;
     }
     
     // Check rules (even for classified connections, as rules might change)
     PacketAction action = checkRules(job, conn);
+    recordDecision();
 
     // Emit single IPC event when connection transitions to CLASSIFIED and is not blocked
     if (!was_classified && conn->state == ConnectionState::CLASSIFIED && action != PacketAction::DROP) {
@@ -280,6 +295,7 @@ void FastPathProcessor::inspectDNSPayload(PacketJob& job, Connection* conn) {
         std::string matched_rule;
         if (blocklist_->isBlocked(*domain, &matched_rule)) {
             if (block_malicious_) {
+                    if (job.trace) { conn->block_reason = "MALICIOUS"; conn->matched_rule = matched_rule; }
                 conn_tracker_.blockConnection(conn);
                 if (engine_stats_) {
                     engine_stats_->blocked_by_malicious++;
@@ -330,6 +346,7 @@ bool FastPathProcessor::tryExtractQUICSNI(const PacketJob& job, Connection* conn
         std::string matched_rule;
         if (blocklist_->isBlocked(*sni, &matched_rule)) {
             if (block_malicious_) {
+                    if (job.trace) { conn->block_reason = "MALICIOUS"; conn->matched_rule = matched_rule; }
                 conn_tracker_.blockConnection(conn);
                 if (engine_stats_) engine_stats_->blocked_by_malicious++;
             }
@@ -373,6 +390,7 @@ bool FastPathProcessor::tryExtractSNI(const PacketJob& job, Connection* conn) {
             std::string matched_rule;
             if (blocklist_->isBlocked(*sni, &matched_rule)) {
                 if (block_malicious_) {
+                    if (job.trace) { conn->block_reason = "MALICIOUS"; conn->matched_rule = matched_rule; }
                     conn_tracker_.blockConnection(conn);
                     if (engine_stats_) {
                         engine_stats_->blocked_by_malicious++;
@@ -422,6 +440,7 @@ bool FastPathProcessor::tryExtractHTTPHost(const PacketJob& job, Connection* con
             std::string matched_rule;
             if (blocklist_->isBlocked(*host, &matched_rule)) {
                 if (block_malicious_) {
+                    if (job.trace) { conn->block_reason = "MALICIOUS"; conn->matched_rule = matched_rule; }
                     conn_tracker_.blockConnection(conn);
                     if (engine_stats_) {
                         engine_stats_->blocked_by_malicious++;
@@ -515,6 +534,7 @@ PacketAction FastPathProcessor::checkRules(const PacketJob& job, Connection* con
         
         std::cout << ss.str() << std::endl;
         
+        if (job.trace) { conn->block_reason = reason_str; conn->matched_rule = block_reason->detail; }
         // Mark connection as blocked
         conn_tracker_.blockConnection(conn);
         
