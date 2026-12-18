@@ -45,6 +45,9 @@ public:
 
 private:
     std::string host_{"127.0.0.1"};
+    const std::string auth_key_;
+    std::string challenge_;
+    uint64_t frame_number_{0};
     uint16_t port_{9000};
     std::atomic<bool> connected_{false};
     std::atomic<bool> running_{true};

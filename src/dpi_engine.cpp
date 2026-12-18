@@ -404,15 +404,12 @@ bool DPIEngine::runCapture(CaptureSource& source,
         if (reader_thread_.joinable()) {
             reader_thread_.join();
         }
-        // Give the pipeline a moment to drain the final packets.
-        std::this_thread::sleep_for(std::chrono::milliseconds(200));
         processing_complete_ = true;
     } else {
         // File mode: reader thread finishes on its own.
         if (reader_thread_.joinable()) {
             reader_thread_.join();
         }
-        std::this_thread::sleep_for(std::chrono::milliseconds(500));
         processing_complete_ = true;
     }
 
@@ -445,7 +442,7 @@ bool DPIEngine::runCapture(CaptureSource& source,
 void DPIEngine::readerThreadLoop(CaptureSource* source) {
     CapturePacket raw;
     PacketAnalyzer::ParsedPacket parsed;
-    uint32_t packet_id = 0;
+    uint64_t packet_id = 0;
     
     std::cout << "[Reader] Starting packet processing...\n";
     
@@ -455,26 +452,40 @@ void DPIEngine::readerThreadLoop(CaptureSource* source) {
             if (source->isLive()) {
                 continue;
             }
-            break;
         }
-        
+        const auto sequence = packet_id++;
+        auto reject = [&](const char* reason) {
+            if (config_.verbose) {
+                std::ostringstream row;
+                row << "DECISION\t" << sequence << "\t-\tUnknown\tnot_evaluated\t-\treject\t"
+                    << reason << "\trejected\n";
+                std::clog << row.str();
+            }
+        };
+
         // Parse the packet (CapturePacket is layout-compatible with RawPacket)
         PacketAnalyzer::RawPacket raw_pkt;
         raw_pkt.header = raw.header;
         raw_pkt.data = raw.data;
         if (!PacketAnalyzer::PacketParser::parse(raw_pkt, parsed)) {
-            continue;  // Skip unparseable packets
+            reject("malformed");
+            continue;
         }
         
         // Process IP packets with TCP/UDP or IPSec (ESP/AH)
         if (!parsed.has_ip || (!parsed.has_tcp && !parsed.has_udp &&
                                parsed.protocol != PacketAnalyzer::Protocol::ESP &&
                                parsed.protocol != PacketAnalyzer::Protocol::AH)) {
+            reject("unsupported");
             continue;
         }
         
         // Create packet job
-        PacketJob job = createPacketJob(raw, parsed, packet_id++);
+        PacketJob job = createPacketJob(raw, parsed, sequence);
+        job.trace = config_.verbose;
+        // Stateful anomaly windows are evaluated in capture order. Doing this
+        // in workers made the result depend on queue scheduling and worker count.
+        job.anomaly_drop = anomaly_detector_ && anomaly_detector_->processPacket(job);
         
         // Update global stats
         stats_.total_packets++;
@@ -497,7 +508,7 @@ void DPIEngine::readerThreadLoop(CaptureSource* source) {
 
 PacketJob DPIEngine::createPacketJob(const CapturePacket& raw,
                                       const PacketAnalyzer::ParsedPacket& parsed,
-                                      uint32_t packet_id) {
+                                      uint64_t packet_id) {
     PacketJob job;
     job.packet_id = packet_id;
     job.ts_sec = raw.header.ts_sec;
@@ -565,16 +576,24 @@ PacketJob DPIEngine::createPacketJob(const CapturePacket& raw,
 }
 
 void DPIEngine::outputThreadFunc() {
-    while (running_ || !output_queue_.empty()) {
-        auto job_opt = output_queue_.popWithTimeout(std::chrono::milliseconds(100));
-        
-        if (job_opt) {
-            writeOutputPacket(*job_opt);
-        }
+    while (auto job = output_queue_.pop()) {
+        writeOutputPacket(*job);
     }
 }
 
 void DPIEngine::handleOutput(const PacketJob& job, PacketAction action) {
+    if (job.trace) {
+        std::ostringstream row;
+        const bool blocked = action == PacketAction::DROP;
+        row << "DECISION\t" << job.packet_id << '\t' << job.tuple.toString() << '/' << unsigned(job.tuple.protocol)
+            << '\t' << appTypeToString(job.classification) << '\t' << (job.anomaly_drop ? "anomaly" : "clear")
+            << '\t';
+        if (job.matched_rule.empty()) row << '-';
+        for (unsigned char c : job.matched_rule) row << std::hex << std::setw(2) << std::setfill('0') << unsigned(c);
+        row << '\t' << (blocked ? "block" : "forward") << '\t' << job.decision_reason
+            << '\t' << (blocked ? "blocked" : "forwarded") << '\n';
+        std::clog << row.str();
+    }
     if (action == PacketAction::DROP) {
         stats_.dropped_packets++;
         return;

@@ -18,6 +18,7 @@ LoadBalancer::LoadBalancer(int lb_id,
       fp_queues_(std::move(fp_queues)),
       // Size captured before the move above; the moved-from vector is empty.
       per_fp_counts_(num_fps_) {
+    for (auto& count : per_fp_counts_) count.store(0);
 }
 
 LoadBalancer::~LoadBalancer() {
@@ -48,13 +49,7 @@ void LoadBalancer::stop() {
 }
 
 void LoadBalancer::run() {
-    while (running_) {
-        // Get packet from input queue (with timeout to check running flag)
-        auto job_opt = input_queue_.popWithTimeout(std::chrono::milliseconds(100));
-        
-        if (!job_opt) {
-            continue;  // Timeout or shutdown
-        }
+    while (auto job_opt = input_queue_.pop()) {
         
         packets_received_++;
         
@@ -81,7 +76,7 @@ LoadBalancer::LBStats LoadBalancer::getStats() const {
     stats.packets_received = packets_received_.load();
     stats.packets_dispatched = packets_dispatched_.load();
     
-    stats.per_fp_packets = per_fp_counts_;
+    for (const auto& count : per_fp_counts_) stats.per_fp_packets.push_back(count.load());
     
     return stats;
 }

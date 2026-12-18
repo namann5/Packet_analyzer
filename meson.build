@@ -36,6 +36,13 @@ engine_sources = files(
 extra_deps = []
 if host_machine.system() == 'windows'
   extra_deps += meson.get_compiler('cpp').find_library('ws2_32', required: true)
+  extra_deps += meson.get_compiler('cpp').find_library('bcrypt', required: true)
+elif host_machine.system() != 'darwin'
+  crypto_dep = dependency('libcrypto', required: false)
+  if crypto_dep.found()
+    extra_deps += crypto_dep
+    add_project_arguments('-DDPI_HAVE_LIBCRYPTO', language: 'cpp')
+  endif
 endif
 
 # Optional bundled SQLite backend for persistent rules.  The amalgamation is
@@ -54,6 +61,20 @@ endif
 # ---------------------------------------------------------------------------
 thread_dep = dependency('threads')
 
+# Python discovery is shared by the Npcap SDK probe and the Python tests.
+py_mod = import('python')
+py_inst = py_mod.find_installation('python3', required: false)
+if not py_inst.found()
+  py_inst = py_mod.find_installation('python', required: false)
+endif
+py_probe = py_inst
+if not py_probe.found()
+  py_probe = find_program('py', required: false)
+endif
+if not py_probe.found()
+  py_probe = find_program('python', required: false)
+endif
+
 # ---------------------------------------------------------------------------
 # Optional: libpcap for live capture (Track A). Enabled via -Dlive_capture=true
 live_capture = get_option('live_capture')
@@ -62,9 +83,9 @@ pcap_deps = []
 pcap_include_dirs = []
 if live_capture
   npcap_sdk = get_option('npcap_sdk')
-  if npcap_sdk == '' and host_machine.system() == 'windows'
+  if npcap_sdk == '' and host_machine.system() == 'windows' and py_probe.found()
     npcap_sdk = run_command(
-      'python', '-c', 'import os; print(os.environ.get("NPcapSDK", ""))', check: false
+      py_probe, '-c', 'import os; print(os.environ.get("NPcapSDK", ""))', check: false
     ).stdout().strip()
   endif
   if npcap_sdk != '' and host_machine.system() == 'windows'
@@ -174,25 +195,10 @@ if get_option('tests')
     timeout: 30,
   )
 
-  py_mod = import('python')
-  py_inst = py_mod.find_installation('python3', required: false)
-  if not py_inst.found()
-    py_inst = py_mod.find_installation('python', required: false)
-  endif
   if py_inst.found()
-    r = run_command(py_inst, '-c', 'import pytest', check: false)
-    if r.returncode() == 0
-      test(
-        'dashboard_tests',
-        py_inst,
-        args: [
-          '-m', 'pytest',
-          meson.current_source_dir() / 'dashboard' / 'test_dashboard.py',
-        ],
-        workdir: meson.current_source_dir(),
-        timeout: 30,
-      )
-    endif
+    test('replay_decisions', py_inst,
+         args: [meson.current_source_dir() / 'tests' / 'replay_decisions.py', dpi_engine],
+         timeout: 120)
     test(
       'rules_cli_persistence',
       py_inst,
@@ -205,6 +211,23 @@ if get_option('tests')
       workdir: meson.current_source_dir(),
       timeout: 30,
     )
+    r = run_command(py_inst, '-c', 'import pytest', check: false)
+    if r.returncode() == 0
+      test(
+        'dashboard_tests',
+        py_inst,
+        args: [
+          '-m', 'pytest',
+          meson.current_source_dir() / 'dashboard',
+        ],
+        workdir: meson.current_source_dir(),
+        timeout: 60,
+      )
+    else
+      warning('dashboard_tests skipped: pytest is not importable by ' + py_inst.path())
+    endif
+  else
+    warning('rules_cli_persistence and dashboard_tests skipped: Python interpreter not found')
   endif
 
   test(
@@ -227,24 +250,4 @@ if get_option('tests')
     timeout: 30,
   )
 
-  py_mod = import('python')
-  py_inst = py_mod.find_installation('python3', required: false)
-  if not py_inst.found()
-    py_inst = py_mod.find_installation('python', required: false)
-  endif
-  if py_inst.found()
-    r = run_command(py_inst, '-c', 'import pytest', check: false)
-    if r.returncode() == 0
-      test(
-        'dashboard_tests',
-        py_inst,
-        args: [
-          '-m', 'pytest',
-          meson.current_source_dir() / 'dashboard' / 'test_dashboard.py',
-        ],
-        workdir: meson.current_source_dir(),
-        timeout: 30,
-      )
-    endif
-  endif
 endif

@@ -61,6 +61,7 @@ def main() -> int:
         ]
         for c in cmds:
             assert_ok(run(c), " ".join(c[1:3]))
+        assert_ok(run(cmds[0]), "retry identical active rule")
 
         # CLI-written file must be pretty/whitespace-formatted (regression guard)
         raw = store.read_text(encoding="utf-8")

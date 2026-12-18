@@ -1,4 +1,5 @@
 #include "ipc_emitter.h"
+#include "platform.h"
 #include <iostream>
 #include <sstream>
 #include <iomanip>
@@ -9,6 +10,8 @@
 #ifdef _WIN32
   #include <winsock2.h>
   #include <ws2tcpip.h>
+  #include <windows.h>
+  #include <bcrypt.h>
   #pragma comment(lib, "ws2_32.lib")
 #else
   #include <sys/socket.h>
@@ -23,7 +26,41 @@
 #define MSG_NOSIGNAL 0
 #endif
 
+#if defined(__APPLE__)
+#include <CommonCrypto/CommonHMAC.h>
+#elif defined(DPI_HAVE_LIBCRYPTO)
+#include <openssl/hmac.h>
+#endif
+
 namespace DPI {
+
+static std::string signFrame(const std::string& key, const std::string& message) {
+    unsigned char digest[32]{};
+#if defined(_WIN32)
+    BCRYPT_ALG_HANDLE algorithm{};
+    if (BCryptOpenAlgorithmProvider(&algorithm, BCRYPT_SHA256_ALGORITHM, nullptr,
+                                    BCRYPT_ALG_HANDLE_HMAC_FLAG) < 0) return {};
+    auto bytes = [](const std::string& value) {
+        return reinterpret_cast<PUCHAR>(const_cast<char*>(value.data()));
+    };
+    const NTSTATUS status = BCryptHash(algorithm, bytes(key), static_cast<ULONG>(key.size()),
+                                       bytes(message), static_cast<ULONG>(message.size()), digest, sizeof(digest));
+    BCryptCloseAlgorithmProvider(algorithm, 0);
+    if (status < 0) return {};
+#elif defined(__APPLE__)
+    CCHmac(kCCHmacAlgSHA256, key.data(), key.size(), message.data(), message.size(), digest);
+#elif defined(DPI_HAVE_LIBCRYPTO)
+    unsigned int size = 0;
+    if (!HMAC(EVP_sha256(), key.data(), static_cast<int>(key.size()),
+              reinterpret_cast<const unsigned char*>(message.data()), message.size(), digest, &size)
+        || size != sizeof(digest)) return {};
+#else
+    return {};
+#endif
+    std::ostringstream hex;
+    for (auto byte : digest) hex << std::hex << std::setw(2) << std::setfill('0') << unsigned(byte);
+    return hex.str();
+}
 
 #ifdef _WIN32
 std::atomic<int> IPCEmitter::wsa_init_count_{0};
@@ -42,7 +79,7 @@ void IPCEmitter::cleanupWSA() {
 }
 #endif
 
-IPCEmitter::IPCEmitter() {
+IPCEmitter::IPCEmitter() : auth_key_(PortableNet::getEnv("DPI_IPC_KEY")) {
 #ifdef _WIN32
     initWSA();
 #endif
@@ -181,6 +218,32 @@ bool IPCEmitter::internalConnect() {
 #endif
 
     freeaddrinfo(res);
+    if (!auth_key_.empty()) {
+        if (host_ != "127.0.0.1" ||
+            setsockopt(s, SOL_SOCKET, SO_RCVTIMEO,
+#ifdef _WIN32
+                       reinterpret_cast<const char*>(&timeout), sizeof(timeout)
+#else
+                       &tv, sizeof(tv)
+#endif
+            ) != 0) {
+            closeSocketUnlocked();
+            return false;
+        }
+        char challenge[65];
+        size_t received = 0;
+        while (received < sizeof(challenge)) {
+            auto count = ::recv(s, challenge + received, static_cast<int>(sizeof(challenge) - received), 0);
+            if (count <= 0) { closeSocketUnlocked(); return false; }
+            received += count;
+        }
+        challenge_.assign(challenge, 64);
+        if (challenge[64] != '\n' || challenge_.find_first_not_of("0123456789abcdef") != std::string::npos) {
+            closeSocketUnlocked();
+            return false;
+        }
+        frame_number_ = 0;
+    }
     connected_ = true;
     return true;
 }
@@ -188,9 +251,16 @@ bool IPCEmitter::internalConnect() {
 bool IPCEmitter::internalSend(const std::string& line) {
     std::lock_guard<std::mutex> lock(socket_mutex_);
     if (!connected_) return false;
+    std::string signed_frame;
+    if (!auth_key_.empty()) {
+        const auto tag = signFrame(auth_key_, challenge_ + ":" + std::to_string(frame_number_++) + ":" + line);
+        if (tag.empty()) return false;
+        signed_frame = tag + " " + line;
+    }
+    const std::string& frame = auth_key_.empty() ? line : signed_frame;
 
     size_t total_sent = 0;
-    while (total_sent < line.size() && running_) {
+    while (total_sent < frame.size() && running_) {
         int bytes_sent = ::send(
             static_cast<
 #ifdef _WIN32
@@ -199,8 +269,8 @@ bool IPCEmitter::internalSend(const std::string& line) {
                 int
 #endif
             >(sock_),
-            line.c_str() + total_sent,
-            static_cast<int>(line.size() - total_sent),
+            frame.c_str() + total_sent,
+            static_cast<int>(frame.size() - total_sent),
             MSG_NOSIGNAL
         );
 

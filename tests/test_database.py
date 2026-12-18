@@ -6,8 +6,9 @@ from pathlib import Path
 DB_PATH = Path("data") / "dpi.db"
 
 @pytest.fixture(scope="module")
-def db_conn():
-    conn = sqlite3.connect(DB_PATH)
+def db_conn(tmp_path_factory):
+    conn = sqlite3.connect(tmp_path_factory.mktemp("database") / "fixture.db")
+    conn.executescript((Path(__file__).resolve().parents[1] / "db/schema.sql").read_text())
     yield conn
     conn.close()
 
@@ -26,7 +27,7 @@ def test_db_persistence(db_conn):
     db_conn.commit()
     
     # Reconnect to verify
-    conn2 = sqlite3.connect(DB_PATH)
+    conn2 = sqlite3.connect(cursor.execute("PRAGMA database_list").fetchone()[2])
     cursor2 = conn2.cursor()
     cursor2.execute("SELECT value FROM rules WHERE value='test.com'")
     result = cursor2.fetchone()

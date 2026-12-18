@@ -1047,7 +1047,15 @@ values you need. The `.env` file is ignored by git.
 
 | Variable | Purpose | Default |
 |---|---|---|
-| `DASH_API_TOKEN` | Require `X-API-Token` (or `Authorization: Bearer`) on rule-changing endpoints | unset (no auth) |
+| `DASH_API_TOKEN` | Required for rule mutations via `X-API-Token` or bearer authorization | unset (mutations unavailable) |
+| `DASH_MODE` | Set to `production` behind a TLS reverse proxy, including proxies that connect over loopback | Local development on loopback |
+| `DASH_READER_PASSWORD` | HTTP Basic password for username `reader` on protected HTTP and WebSocket connections | Protected reads denied when unset |
+| `DPI_IPC_KEY` | Independent, randomly generated secret shared by the engine and dashboard for signed loopback telemetry. Set it in both service environments. | Production listener denies unsigned sessions |
+
+For authenticated rule management, send the reader's Basic credentials and the independent writer token in `X-API-Token`. Protect both service environments with OS permissions. The dashboard sends a fresh challenge per IPC connection. Each signed frame covers that challenge, a frame counter and the original JSON bytes. IPC uses IPv4 loopback and assumes trusted ownership of the listener port. The payload travels in clear text. Windows uses CNG, macOS uses CommonCrypto and authenticated Linux builds require libcrypto at configure time.
+
+For offline QA, `dpi_engine input.pcap output.pcap --verbose` writes tab-separated `DECISION` rows to standard error. Columns are the row tag, zero-based input record number, directional flow, application, packet anomaly verdict, matched rule bytes in hex, action, reason and disposition. Sort by record number when comparing runs. IDs are scoped to one capture and include records rejected by the packet parser.
+| `DASH_DEMO_MODE` | Set to 1 to generate and persist synthetic events while disconnected | off |
 | `DASH_CORS_ORIGINS` | Comma-separated allowed browser origins | localhost origins |
 | `LLM_PROVIDER` | `groq` or `ollama` | `groq` |
 | `LLM_MODEL` | Provider model id override | provider default |

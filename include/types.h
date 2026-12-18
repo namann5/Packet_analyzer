@@ -138,13 +138,19 @@ struct Connection {
     bool syn_ack_seen = false;
     bool fin_seen = false;
     bool vpn_alerted = false;
+    std::string block_reason;
+    std::string matched_rule;
 };
 
 // ============================================================================
 // Packet wrapper for queue passing
 // ============================================================================
 struct PacketJob {
-    uint32_t packet_id;
+    uint64_t packet_id = 0;
+    bool trace = false;
+    AppType classification = AppType::UNKNOWN;
+    std::string matched_rule;
+    std::string decision_reason;
     FiveTuple tuple;
     std::vector<uint8_t> data;
     size_t eth_offset = 0;
@@ -159,6 +165,8 @@ struct PacketJob {
     uint32_t ts_sec;
     uint32_t ts_usec;
     bool timestamp_valid = false;
+    // Computed by the ordered capture reader before jobs enter parallel queues.
+    bool anomaly_drop = false;
 };
 
 // ============================================================================

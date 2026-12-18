@@ -8,6 +8,7 @@
 #include "dpi_engine.h"
 #include "rules_store.h"
 #include "capture_source.h"
+#include "platform.h"
 
 using namespace DPI;
 
@@ -330,27 +331,12 @@ int main(int argc, char* argv[]) {
     }
 
     // Environment variable fallback if VPN action was not explicitly passed on CLI
-    auto getEnv = [](const char* name) -> std::string {
-#ifdef _WIN32
-        char* buf = nullptr;
-        size_t len = 0;
-        if (_dupenv_s(&buf, &len, name) == 0 && buf) {
-            std::string val(buf);
-            free(buf);
-            return val;
-        }
-        return {};
-#else
-        const char* v = std::getenv(name);
-        return v ? std::string(v) : std::string();
-#endif
-    };
-    std::string vpn_action_env = getEnv("VPN_ACTION");
+    std::string vpn_action_env = PortableNet::getEnv("VPN_ACTION");
     if (!vpn_action_env.empty()) {
         config.vpn_action = stringToVPNAction(vpn_action_env);
         config.block_vpn = (config.vpn_action == VPNAction::BLOCK);
     } else {
-        std::string dash_vpn_env = getEnv("DASHBOARD_BLOCK_VPN");
+        std::string dash_vpn_env = PortableNet::getEnv("DASHBOARD_BLOCK_VPN");
         if (!dash_vpn_env.empty()) {
             config.vpn_action = stringToVPNAction(dash_vpn_env);
             config.block_vpn = (config.vpn_action == VPNAction::BLOCK);

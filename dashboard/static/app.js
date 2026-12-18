@@ -160,7 +160,10 @@ function normalizeConn(c) {
 function updateBufferBar() {
   const pct = Math.min(100, Math.round((connStore.length / MAX_CONN_ROWS) * 100));
   const bar = document.getElementById("footer-buffer-bar");
-  if (bar) bar.style.width = `${pct}%`;
+  if (bar) {
+    bar.style.width = `${pct}%`;
+    bar.parentElement.setAttribute("aria-valuenow", String(pct));
+  }
 }
 
 function renderPacketEmptyState(isFilteredZero = false) {
@@ -1357,6 +1360,10 @@ function initResizeHandle() {
   const handle = document.getElementById("resize-handle");
   const left = document.getElementById("pkt-panel");
   if (!handle || !left) return;
+  const updateWidthValue = () => {
+    handle.setAttribute("aria-valuenow", String(Math.round(100 * left.offsetWidth / window.innerWidth)));
+  };
+  new ResizeObserver(updateWidthValue).observe(left);
 
   let dragging = false, startX = 0, startW = 0;
 

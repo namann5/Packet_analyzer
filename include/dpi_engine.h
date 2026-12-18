@@ -269,7 +269,7 @@ private:
     // Convert ParsedPacket to PacketJob
     PacketJob createPacketJob(const CapturePacket& raw,
                                const PacketAnalyzer::ParsedPacket& parsed,
-                               uint32_t packet_id);
+                               uint64_t packet_id);
 };
 
 } // namespace DPI

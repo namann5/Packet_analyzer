@@ -1,6 +1,7 @@
 name: CI
 
 on:
+  workflow_call:
   push:
     branches: [main]
   pull_request:
@@ -10,19 +11,37 @@ env:
   BUILD_DIR: build
 
 jobs:
+  browser:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, firefox, webkit]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r dashboard/requirements.txt playwright psutil
+      - run: python -m playwright install --with-deps ${{ matrix.browser }}
+      - run: npm install --no-save axe-core@4.10.3
+      - run: python -m scripts.qa_browser_smoke
+        env:
+          QA_BROWSER: ${{ matrix.browser }}
+          QA_AXE: node_modules/axe-core/axe.min.js
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: browser-evidence-${{ matrix.browser }}
+          path: build-browser-evidence/
   build-native:
-    name: Build (${{ matrix.name }})
+    name: Build (${{ matrix.os }}, ${{ matrix.profile }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - name: Linux
-            os: ubuntu-latest
-          - name: macOS
-            os: macos-latest
-          - name: Windows
-            os: windows-latest
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        profile: [debug, release]
 
     steps:
       - name: Checkout
@@ -49,7 +68,7 @@ jobs:
           Write-Host "Building without live capture (Dependency-free CI)"
 
       - name: Configure (Meson)
-        run: meson setup ${{ env.BUILD_DIR }} -Dtests=true
+        run: meson setup ${{ env.BUILD_DIR }} --buildtype=${{ matrix.profile }} -Dtests=true -Dsqlite=true
 
       - name: Build
         run: meson compile -C ${{ env.BUILD_DIR }}
@@ -61,7 +80,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: build-logs-${{ matrix.name }}
+          name: build-logs-${{ matrix.os }}-${{ matrix.profile }}
           path: ${{ env.BUILD_DIR }}/meson-logs/
 
   # Track A: live capture requires libpcap - build separately on Linux.
@@ -92,6 +111,24 @@ jobs:
       - name: Run tests
         run: meson test -C build --print-errorlogs
 
+  sanitizers:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        sanitizer: ['address,undefined', thread]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install meson ninja -r dashboard/requirements.txt
+      - run: meson setup build --buildtype=debugoptimized -Db_sanitize=${{ matrix.sanitizer }}
+      - run: meson test -C build --print-errorlogs
+        env:
+          ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+          TSAN_OPTIONS: halt_on_error=1
   dashboard:
     name: Dashboard (Python)
     runs-on: ubuntu-latest
@@ -106,8 +143,13 @@ jobs:
 
       - name: Install dependencies
         run: |
-          pip install -r dashboard/requirements.txt
+          pip install -r dashboard/requirements.txt coverage pip-audit ruff
+
+      - name: Check Python syntax and undefined names
+        run: ruff check --select E9,F821 dashboard ai_agent.py scripts tests
 
       - name: Run dashboard pytest suite
         run: |
-          python -m pytest dashboard/test_dashboard.py
+          python -m coverage run --branch --source=dashboard,ai_agent --omit='*/test_*.py' -m pytest dashboard tests test_m5_harness.py
+          python -m coverage report -m
+          python -m pip_audit -r dashboard/requirements.txt
