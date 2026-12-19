@@ -48,6 +48,7 @@ public:
 
     // Read the next packet. false = EOF (file) or fatal error (live).
     virtual bool readNextPacket(CapturePacket& packet) = 0;
+    virtual bool readFailed() const { return false; }
 
     virtual bool isLive() const = 0;
     virtual const std::string& name() const = 0;
@@ -68,6 +69,7 @@ public:
 // Read packets from a saved .pcap file
 class FileCapture : public CaptureSource {
 public:
+    bool readFailed() const override { return reader_.readFailed(); }
     bool open(const std::string& filename, std::string& error) override;
     bool readNextPacket(CapturePacket& packet) override;
     bool isLive() const override { return false; }

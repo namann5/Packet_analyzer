@@ -3,6 +3,7 @@
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <random>
 #include <vector>
 #include <string>
@@ -11,6 +12,7 @@
 #include "vpn_detector.h"
 #include "events.h"
 #include "packet_parser.h"
+#include "thread_safe_queue.h"
 
 using namespace DPI;
 
@@ -511,7 +513,26 @@ void testEventTelemetryCounters() {
     }
 }
 
+static void testQueueShutdown() {
+    ThreadSafeQueue<int> queue(1);
+    CHECK(queue.tryPush(7));
+    CHECK(!queue.tryPush(8));
+    auto producer = std::async(std::launch::async, [&queue] { queue.push(8); });
+    CHECK(queue.pop() == 7);
+    producer.get();
+    queue.shutdown();
+    CHECK(queue.pop() == 8);
+    CHECK(!queue.pop());
+    CHECK(!queue.tryPush(9));
+
+    ThreadSafeQueue<int> empty(1);
+    auto consumer = std::async(std::launch::async, [&empty] { return empty.pop(); });
+    empty.shutdown();
+    CHECK(!consumer.get());
+}
+
 int main() {
+    testQueueShutdown();
     std::cout << "========================================\n";
     std::cout << "Running Track B Unit & Integration Tests\n";
     std::cout << "========================================\n";

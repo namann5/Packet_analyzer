@@ -25,3 +25,5 @@ option(
   value: false,
   description: 'Use bundled sqlite3.c amalgamation for rules persistence (zero-install)'
 )
+option('replay_profile', type: 'boolean', value: false,
+  description: 'Collect queue occupancy and sampled reader-to-decision timings')

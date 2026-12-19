@@ -531,12 +531,17 @@ async def handle_engine_connection(reader: asyncio.StreamReader, writer: asyncio
         return line
 
     try:
-        writer.write(challenge + b"\n")
+        hello = await asyncio.wait_for(reader.readexactly(65), timeout=3)
+        nonce = hello[:64]
+        if hello[-1:] != b"\n" or any(ch not in b"0123456789abcdef" for ch in nonce):
+            return
+        proof = hmac.new(key, b"listener-v1:" + nonce + b":" + challenge, "sha256").hexdigest().encode()
+        writer.write(challenge + b" " + proof + b"\n")
         await writer.drain()
         first = await asyncio.wait_for(verified_frame(0), timeout=3)
         if first:
             await _consume_engine_frames(verified_frame, writer, first)
-    except (ValueError, OSError, TimeoutError):
+    except (ValueError, OSError, TimeoutError, asyncio.IncompleteReadError):
         pass
     finally:
         writer.close()
@@ -664,24 +669,42 @@ async def mock_feeder() -> None:
 # ---------------------------------------------------------------------------
 
 class ConnectionManager:
-    def __init__(self) -> None:
+    def __init__(self, max_clients: int = 256, send_timeout: float = 2.0) -> None:
         self._clients: set[WebSocket] = set()
+        self._max_clients = max_clients
+        self._send_timeout = send_timeout
+        self._accepting = 0
 
-    async def connect(self, ws: WebSocket) -> None:
-        await ws.accept()
-        self._clients.add(ws)
+    async def connect(self, ws: WebSocket) -> bool:
+        if len(self._clients) + self._accepting >= self._max_clients:
+            await ws.close(code=1013)
+            return False
+        self._accepting += 1
+        try:
+            await ws.accept()
+            self._clients.add(ws)
+            return True
+        finally:
+            self._accepting -= 1
 
     def disconnect(self, ws: WebSocket) -> None:
         # Idempotent removal prevents ValueError on concurrent disconnect
         self._clients.discard(ws)
 
-    async def broadcast(self, data: dict) -> None:
-        # Iterate over a snapshot list to allow safe concurrent removal
-        for ws in list(self._clients):
+    async def send(self, ws: WebSocket, data: dict) -> bool:
+        try:
+            await asyncio.wait_for(ws.send_json(data), self._send_timeout)
+            return True
+        except Exception:
+            self.disconnect(ws)
             try:
-                await ws.send_json(data)
+                await asyncio.wait_for(ws.close(code=1013), self._send_timeout)
             except Exception:
-                self._clients.discard(ws)
+                pass
+            return False
+
+    async def broadcast(self, data: dict) -> None:
+        await asyncio.gather(*(self.send(ws, data) for ws in tuple(self._clients)))
 
 
 manager = ConnectionManager()
@@ -1086,14 +1109,18 @@ async def websocket_endpoint(ws: WebSocket) -> None:
     if origin and origin not in _cors_origins:
         await ws.close(code=1008)
         return
-    await manager.connect(ws)
+    if not await manager.connect(ws):
+        return
     try:
         # Send an immediate snapshot so the client doesn't wait 1 s
-        await ws.send_json(state.stats_snapshot())
+        if not await manager.send(ws, state.stats_snapshot()):
+            return
         while True:
             # Keep the socket alive; broadcaster handles pushes
             await ws.receive_text()
     except WebSocketDisconnect:
+        pass
+    finally:
         manager.disconnect(ws)
 
 

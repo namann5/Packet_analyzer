@@ -432,7 +432,7 @@ bool FastPathProcessor::tryExtractHTTPHost(const PacketJob& job, Connection* con
     const uint8_t* payload = job.data.data() + job.payload_offset;
     auto host = HTTPHostExtractor::extract(payload, job.payload_length);
     if (host) {
-        AppType app = sniToAppType(*host);
+        AppType app = sniToAppType(*host, AppType::HTTP);
         conn_tracker_.classifyConnection(conn, app, *host);
 
         // Track B: Malicious Domain Blocklist (URLhaus) on HTTP Host

@@ -65,7 +65,13 @@ def test_ipc_signed_frames_and_replay(client, monkeypatch):
         async with listener:
             async def connect():
                 reader, writer = await asyncio.open_connection("127.0.0.1", port)
-                nonce = (await reader.readline()).rstrip()
+                import secrets
+                engine_nonce = secrets.token_hex(32).encode()
+                writer.write(engine_nonce + b"\n")
+                await writer.drain()
+                nonce, proof = (await reader.readline()).rstrip().split(b" ")
+                assert proof == hmac.new(b"fixture-key", b"listener-v1:" + engine_nonce + b":" + nonce,
+                                         "sha256").hexdigest().encode()
                 return reader, writer, nonce
 
             reader, writer, nonce = await connect()

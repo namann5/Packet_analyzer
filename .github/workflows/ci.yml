@@ -111,6 +111,11 @@ jobs:
       - name: Run tests
         run: meson test -C build --print-errorlogs
 
+      - name: Exercise passive live capture on an isolated veth pair
+        run: |
+          python -m pip install -r dashboard/requirements.txt
+          sudo bash scripts/qa_live_namespace.sh build/dpi_engine "$(command -v python)"
+
   sanitizers:
     runs-on: ubuntu-latest
     strategy:

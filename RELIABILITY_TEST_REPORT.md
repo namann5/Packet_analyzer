@@ -1,5 +1,9 @@
 # Reliability test report
 
+A 3,605-second integrated Windows run completed 285 engine processes and authenticated WebSocket snapshots, with exact native accounting for 21,945,000 packets. API p99 reached 1,043.67 ms on the shared host. An active dashboard restart during a separate 1,001,000-packet replay re-established signed telemetry and preserved a concurrently written rule. One run hit an HTTP timeout and its retry succeeded. IPC does not persist or acknowledge each event. [Sprint release gates](RELEASE_GATE_MATRIX.md)
+
+## Earlier evidence
+
 Two restarted Windows Release engines authenticated to one dashboard IPC listener. SQLite recorded completed sessions 2 and 3 with 811 flows each. The signed restart harness exited successfully. [December 16 release gates](RELEASE_GATE_MATRIX.md)
 
 ## Completed

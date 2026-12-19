@@ -34,6 +34,9 @@ engine_sources = files(
 )
 
 extra_deps = []
+if get_option('replay_profile')
+  add_project_arguments('-DDPI_REPLAY_PROFILE', language: 'cpp')
+endif
 if host_machine.system() == 'windows'
   extra_deps += meson.get_compiler('cpp').find_library('ws2_32', required: true)
   extra_deps += meson.get_compiler('cpp').find_library('bcrypt', required: true)
@@ -196,6 +199,14 @@ if get_option('tests')
   )
 
   if py_inst.found()
+    test('labelled_replay', py_inst,
+         args: ['-m', 'scripts.qa_labelled_replay', dpi_engine],
+         workdir: meson.current_source_dir())
+    test('replay_integrity', py_inst,
+         args: [meson.current_source_dir() / 'tests' / 'replay_integrity.py', dpi_engine])
+    test('ipc_listener_identity', py_inst,
+         args: [meson.current_source_dir() / 'tests' / 'ipc_listener_identity.py', dpi_engine,
+                meson.current_source_dir() / 'test_dpi.pcap'])
     test('replay_decisions', py_inst,
          args: [meson.current_source_dir() / 'tests' / 'replay_decisions.py', dpi_engine],
          timeout: 120)
@@ -233,6 +244,7 @@ if get_option('tests')
   test(
     'track_b_unit_tests',
     test_track_b,
+    workdir: meson.current_source_dir(),
     timeout: 30,
   )
 

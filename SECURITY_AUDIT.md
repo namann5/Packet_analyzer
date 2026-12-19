@@ -1,5 +1,9 @@
 # Security audit
 
+The sprint candidate requires proof of the shared IPC key from the listener before the engine emits signed telemetry. A receiver with an invalid proof got zero telemetry bytes. Upgrade and roll back keyed engines and dashboards as a pair. Caddy terminated TLS for an authenticated Chromium HTTPS/WSS session using an isolated fixture certificate. Anonymous HTTPS reads returned 401. WebSocket clients now have a per-process admission cap of 256 and bounded send times. The stalled-peer regression used a controlled transport. Listener host trust, IPC confidentiality and key rotation remain deployment concerns. [Sprint release gates](RELEASE_GATE_MATRIX.md)
+
+## Earlier evidence
+
 Production HTTP and WebSocket reads now require reader credentials. IPC authenticates each telemetry frame with HMAC-SHA256, a server challenge and connection sequence. The replay and restart tests pass. TLS termination and listener port ownership remain deployment dependencies. [December 16 release gates](RELEASE_GATE_MATRIX.md)
 
 ## Verified controls
