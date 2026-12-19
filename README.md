@@ -1,7 +1,22 @@
-# DPI Engine - Deep Packet Inspection System
+# Packet Analyzer
 
+A multithreaded C++ deep packet inspection engine for replaying captures and inspecting rule decisions. Its central question: **does adding workers change which packets pass?** On one 77,000-record offline capture, 50 runs across five worker counts produced the same decision digest. That demonstrates repeatability on this fixture, not production readiness.
 
-This document explains **everything** about this project - from basic networking concepts to the complete code architecture. After reading this, you should understand exactly how packets flow through the system without needing to read the code.
+[Release evidence and limits](./RELEASE_GATE_MATRIX.md) · [Cross-platform CI](https://github.com/namann5/Packet_analyzer/actions/runs/50255349521)
+
+## Quick start: offline replay
+
+With a C++17 compiler, Meson, and Ninja installed, run this from the repository root:
+
+```sh
+meson setup build -Dtests=true
+meson compile -C build
+meson test -C build engine_smoke --print-errorlogs
+```
+
+Expected: the `engine_smoke` test passes and writes the filtered capture to `build/output_test.pcap`. This uses the repository’s `test_dpi.pcap` fixture and needs no network interface or capture privileges. It is a smoke test, not the 50-run matrix. For the per-record decision regression, install Python 3 before configuring and run `meson test -C build replay_decisions --print-errorlogs`.
+
+[Full build options](#10-building-and-running) · [Reading the output](#11-understanding-the-output)
 
 ---
 
