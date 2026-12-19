@@ -1,8 +1,8 @@
 # Packet Analyzer
 
-A multithreaded C++ deep packet inspection engine for replaying captures and inspecting rule decisions. Its central question: **does adding workers change which packets pass?** On one 77,000-record offline capture, 50 runs across five worker counts produced the same decision digest. That demonstrates repeatability on this fixture, not production readiness.
+A multithreaded C++ deep packet inspection engine for replaying captures and inspecting rule decisions. The question I tested: **does changing the worker count change which packets pass?** Fifty replays of one 77,000-record capture across five worker counts produced one decision digest. That is repeatability on a known fixture, not a production guarantee.
 
-[Release evidence and limits](./RELEASE_GATE_MATRIX.md) · [Cross-platform CI](https://github.com/namann5/Packet_analyzer/actions/runs/50255349521)
+[Run the offline smoke test](#quick-start-offline-replay) · [See the release gates](./RELEASE_GATE_MATRIX.md) · [Cross-platform CI](https://github.com/namann5/Packet_analyzer/actions/runs/50255349521)
 
 ## Quick start: offline replay
 
