@@ -149,6 +149,7 @@ jobs:
           python-version: '3.12'
       - run: pip install meson ninja gcovr -r dashboard/requirements.txt
       - run: meson setup build --buildtype=debug -Dsqlite=true -Db_coverage=true
+      - run: meson compile -C build
       - run: meson test -C build --num-processes 1 --print-errorlogs
       - run: build/packet_analyzer test_dpi.pcap
       - run: gcovr --root . --filter 'src/' --filter 'include/' --exclude 'src/test_track_b\.cpp' --json-summary native-coverage.json build
