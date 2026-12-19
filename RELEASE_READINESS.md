@@ -1,5 +1,9 @@
 # Release readiness
 
+The local candidate scores 80/100. Development GO, isolated demonstration CONDITIONAL GO, internal beta NO-GO and production NO-GO. Windows installation and paired upgrade/rollback succeeded with the same SQLite database. Live acquisition, hosted checks for the candidate, coverage targets and reliable tail latency remain open. [Sprint release gates](RELEASE_GATE_MATRIX.md)
+
+## Earlier evidence
+
 Current readiness is recorded in the December 16 release-gate matrix. The original worker-count enforcement discrepancy now has a passing per-packet regression. [December 16 release gates](RELEASE_GATE_MATRIX.md)
 
 **Verdict: NO-GO.** Windows builds and local regression suites pass. Replaying the same 77,000 packets produced different enforcement totals at one and four workers. Its operational significance, expected ordering semantics and classifier accuracy remain unresolved.

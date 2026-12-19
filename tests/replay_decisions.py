@@ -29,6 +29,8 @@ def verify(engine):
         (datagram(src, dst, 5000, 1002), "blocked"),
         (first, "blocked"),
         (datagram(dst, src, 1000, 5000), "forwarded"),
+        (datagram(banned, dst, 5000, 1001), "blocked"),
+        (datagram(banned, dst, 5000, 1002), "blocked"),
     ]
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -51,6 +53,9 @@ def verify(engine):
                 assert [row[-1] for row in rows] == [status for _, status in records], rows
                 assert rows[5][7] == "IP" and bytes.fromhex(rows[5][5]) == b"192.0.2.3", rows[5]
                 assert rows[6][4] == rows[7][4] == "anomaly"
+                # The banned source now exceeds two distinct destination ports.
+                # Anomaly enforcement takes precedence over its static IP rule.
+                assert rows[9][7] == "IP" and rows[10][4:8] == ["anomaly", "-", "block", "ANOMALY"]
                 if baseline is None:
                     baseline = rows
                 assert rows == baseline, rows

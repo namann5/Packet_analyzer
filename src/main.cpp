@@ -154,5 +154,5 @@ int main(int argc, char* argv[]) {
     std::cout << "====================================\n";
     
     reader.close();
-    return 0;
+    return reader.readFailed() ? 1 : 0;
 }

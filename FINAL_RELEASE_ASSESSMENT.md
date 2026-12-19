@@ -1,6 +1,6 @@
 # Final release assessment
 
-The December 16 assessment supersedes the 67-point snapshot below. Current score 73/100. Production remains NO-GO. [December 16 release gates](RELEASE_GATE_MATRIX.md)
+The local sprint candidate scores **80/100**. Production and internal beta remain **NO-GO**. The candidate passed all nine native build-system targets on MSVC and LLVM and 74 Python regressions. Its 48-record labelled corpus caught a plaintext HTTP classification error, now fixed. Local evidence also covers TLS proxy authentication, paired database rollback, native coverage and an hour-long integrated soak of the keyed-listener build. Coverage remains below target and the soak recorded a one-second API p99. The last hosted result, 13 passing checks, applies to baseline c1184cf. Older snapshots below are historical. [Current release gates and scoring](RELEASE_GATE_MATRIX.md)
 
 **Verdict: NO-GO for production. Provisional score: 67/100.**
 

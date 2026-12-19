@@ -1,5 +1,9 @@
 # Native benchmark report
 
+Warm-up and repeated one-million-record mixed replays produced median rates of 75,652 and 78,308 packets/s for one and four workers. Four workers were slower at 77,000 records. In profiled 77k runs the producer never waited on a full queue, and one and four workers shared the same 32-microsecond upper bin for p95 sampled decision latency. Worker count alone does not explain the earlier single-run gap. [Sprint release gates](RELEASE_GATE_MATRIX.md)
+
+## Earlier evidence
+
 Post-fix Windows Release replay with the YouTube rule enabled processed 77,000 packets at 120,460 pps with one worker and 109,812 pps with four. Both blocked 15,994 records. See the matrix for CPU and RSS. [December 16 release gates](RELEASE_GATE_MATRIX.md)
 
 ## Correctness gate
