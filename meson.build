@@ -156,6 +156,9 @@ dpi_cli = executable(
 # Track B Unit & Integration test binary (only built when tests are enabled)
 # ---------------------------------------------------------------------------
 if get_option('tests')
+  executable('qa_ipc_sender', files('tests/ipc_fixture_sender.cpp', 'src/ipc_emitter.cpp', 'src/types.cpp'),
+             dependencies: [thread_dep] + extra_deps, include_directories: include_directories('include'),
+             cpp_args: ['-DDPI_QA_IPC_WITNESS'])
   test_track_b = executable(
     'test_track_b',
     files(

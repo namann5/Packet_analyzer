@@ -134,6 +134,22 @@ class DashboardState:
     # ------------------------------------------------------------------
 
     def ingest(self, event: Any) -> bool | None:
+        event = self._prepare(event)
+        if event is None:
+            return None
+        self._persist(event, 1)
+        return self._apply(event)
+
+    async def ingest_async(self, event: Any, session_id: int) -> bool | None:
+        event = self._prepare(event)
+        if event is None:
+            return None
+        if event.get("event") in ("security_alert", "anomaly", "app_classified"):
+            await asyncio.to_thread(self._persist, event, session_id)
+        return self._apply(event)
+
+    @staticmethod
+    def _prepare(event: Any) -> dict | None:
         # Require dictionary before processing so malformed JSON does not raise AttributeError
         if not isinstance(event, dict):
             return
@@ -168,8 +184,11 @@ class DashboardState:
                 size = DEFAULT_PACKET_BYTES
             event = {**event, "bytes": size if size < 2**63 else DEFAULT_PACKET_BYTES}
 
-        # Persist events to database for persistence requirements
-        db_session_id = _engine_session_id or 1
+        return event
+
+    @staticmethod
+    def _persist(event: dict, db_session_id: int) -> None:
+        kind = event.get("event")
         if kind in ("anomaly", "security_alert"):
             conn = db_manager.get_db_connection()
             try:
@@ -228,7 +247,9 @@ class DashboardState:
             finally:
                 conn.close()
 
-        # Update in-memory state for UI/live updates
+    def _apply(self, event: dict) -> bool:
+        kind = event.get("event")
+        # Keep all ring buffer and counter mutations on the calling event loop.
         # Consume engine's aggregate byte statistics if provided (§4.3)
         if kind == "stats" or ("total_packets" in event and "total_bytes" in event):
             if "total_packets" in event:
@@ -451,7 +472,6 @@ def _maybe_security_alert() -> dict | None:
 # ---------------------------------------------------------------------------
 
 _active_engine_conns: set[asyncio.StreamWriter] = set()
-_engine_session_id: int | None = None
 _ipc_server: asyncio.AbstractServer | None = None
 _supervised_processes: set[Any] = set()
 _start_time: float = time.monotonic()
@@ -549,17 +569,14 @@ async def handle_engine_connection(reader: asyncio.StreamReader, writer: asyncio
 
 
 async def _consume_engine_frames(read, writer, first=b"") -> None:
-    global _engine_session_id
     peer = writer.get_extra_info("peername")
     print(f"[ipc] C++ engine connected from {peer}")
     _active_engine_conns.add(writer)
-    if _engine_session_id is None:
-        try:
-            _engine_session_id = db_manager.create_capture_session(source="ipc", interface=str(peer))
-        except Exception as exc:
-            print(f"[ipc] warning: failed to create capture session: {exc}")
+    session_id = None
+    packets = dropped = 0
     buf = b""
     try:
+        session_id = await asyncio.to_thread(db_manager.create_capture_session, source="ipc", interface=str(peer))
         while True:
             chunk = first or await read(4096)
             first = b""
@@ -579,7 +596,13 @@ async def _consume_engine_frames(read, writer, first=b"") -> None:
                     try:
                         event = json.loads(line)
                         if isinstance(event, dict):
-                            accepted = state.ingest(event)
+                            accepted = await state.ingest_async(event, session_id)
+                            if accepted and event.get("event") == "stats":
+                                packets = event.get("total_packets", packets)
+                                dropped = event.get("blocked_total", dropped)
+                            elif accepted and event.get("event") == "app_classified":
+                                packets += 1
+                                dropped += bool(event.get("blocked"))
                             if accepted and manager._clients and event.get("event") in (
                                 "anomaly",
                                 "app_classified",
@@ -590,6 +613,8 @@ async def _consume_engine_frames(read, writer, first=b"") -> None:
                         pass
     except (OSError, asyncio.IncompleteReadError):
         pass
+    except sqlite3.Error as exc:
+        print(f"[ipc] capture storage unavailable: {type(exc).__name__}")
     finally:
         _active_engine_conns.discard(writer)
         try:
@@ -597,13 +622,11 @@ async def _consume_engine_frames(read, writer, first=b"") -> None:
             await writer.wait_closed()
         except Exception:
             pass
-        if not _active_engine_conns and _engine_session_id is not None:
+        if session_id is not None:
             try:
-                snap = state.stats_snapshot()
-                db_manager.end_capture_session(_engine_session_id, packets=int(snap.get("total_packets", 0)), dropped=int(snap.get("blocked_total", 0)))
+                await asyncio.to_thread(db_manager.end_capture_session, session_id, packets=packets, dropped=dropped)
             except Exception as exc:
                 print(f"[ipc] warning: failed to end capture session: {exc}")
-            _engine_session_id = None
         print(f"[ipc] C++ engine disconnected from {peer}.")
 
 
@@ -747,6 +770,15 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Packet Analyzer Dashboard", lifespan=lifespan)
+
+
+@app.exception_handler(sqlite3.OperationalError)
+async def database_unavailable(request: Request, exc: sqlite3.OperationalError):
+    code = getattr(exc, "sqlite_errorcode", 0) & 255
+    if code in {sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED, sqlite3.SQLITE_READONLY,
+                sqlite3.SQLITE_FULL, sqlite3.SQLITE_CANTOPEN, sqlite3.SQLITE_IOERR}:
+        return Response("Capture storage unavailable", status_code=503)
+    return Response("Database operation failed", status_code=500)
 
 def _protected_dashboard(scope) -> bool:
     if os.getenv("DASH_MODE", "").lower() == "production":
@@ -898,20 +930,20 @@ async def add_rule(request: Request, kind: str = Query(...), value: str = Query(
     source = (source or "manual").strip() or "manual"
     if DISALLOWED_VALUE_RE.search(source):
         raise HTTPException(status_code=400, detail="Invalid source: contains disallowed characters")
-    return db_manager.add_rule(kind, value, action, source)
+    return await asyncio.to_thread(db_manager.add_rule, kind, value, action, source)
 
 
 @app.delete("/api/rules/{rule_id}")
 async def delete_rule(rule_id: int, request: Request) -> dict[str, Any]:
     """Delete (deactivate) a rule by ID."""
     _require_rule_auth(request)
-    return {"deleted": db_manager.delete_rule(rule_id)}
+    return {"deleted": await asyncio.to_thread(db_manager.delete_rule, rule_id)}
 
 
 @app.get("/api/rules")
 async def list_rules() -> list[dict[str, Any]]:
     """List rules from the database."""
-    return db_manager.get_rules()
+    return await asyncio.to_thread(db_manager.get_rules)
 
 
 @app.post("/api/rules/approve")
@@ -925,7 +957,7 @@ async def approve_rule(
     """Approve a pending suggestion by ID, or approve a direct suggestion payload."""
     _require_rule_auth(request)
     if suggestion_id is not None:
-        result = db_manager.approve_rule_suggestion(int(suggestion_id))
+        result = await asyncio.to_thread(db_manager.approve_rule_suggestion, int(suggestion_id))
         if not result.get("approved"):
             raise HTTPException(status_code=404, detail=f"Suggestion {suggestion_id} not found or not pending")
         return result

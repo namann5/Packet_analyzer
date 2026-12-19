@@ -72,6 +72,11 @@ for mode in ("forward", "block"):
     report = (root / (mode+".log")).read_text()
     metric = "Forwarded" if mode=="forward" else "Dropped/Blocked"
     assert int(re.search(re.escape(metric)+r":\s*(\d+)",report)[1])>0
+    stats = report.split("CAPTURE STATISTICS (pcap)", 1)[1]
+    captured = {key:int(re.search(r"\b"+re.escape(key)+r":\s*(\d+)",stats)[1])
+                for key in ("Received","Dropped","If-Dropped")}
+    assert captured["Received"] >= len(matched)
+    print(mode, "pcap counters", captured)
     assert len(matched)==len(set(matched)) and bool(matched)==(mode=="forward")
     if mode=="forward":
         assert any("\tDNS\t" in line and line.endswith("\tforwarded") for line in report.splitlines())

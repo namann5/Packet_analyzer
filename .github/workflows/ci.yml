@@ -83,6 +83,80 @@ jobs:
           name: build-logs-${{ matrix.os }}-${{ matrix.profile }}
           path: ${{ env.BUILD_DIR }}/meson-logs/
 
+      - name: Stage Windows offline candidate
+        if: runner.os == 'Windows' && matrix.profile == 'release'
+        shell: pwsh
+        run: |
+          python -m scripts.qa_stage_candidate build candidate.zip
+          (Get-FileHash candidate.zip).Hash | Set-Content candidate.sha256
+
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Windows' && matrix.profile == 'release'
+        with:
+          name: windows-offline-candidate
+          path: |
+            candidate.zip
+            candidate.sha256
+
+  clean-host:
+    needs: build-native
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-offline-candidate
+          path: package
+      - name: Install candidate into a fresh runtime and rehearse rollback
+        shell: pwsh
+        run: |
+          if ((Get-FileHash package/candidate.zip).Hash -ne (Get-Content package/candidate.sha256)) { throw 'Checksum mismatch' }
+          Expand-Archive package/candidate.zip package/staged
+          python -m venv qa-runtime
+          qa-runtime/Scripts/python -c "import importlib.util; assert importlib.util.find_spec('fastapi') is None"
+          qa-runtime/Scripts/python -m pip install -r package/staged/dashboard/requirements.txt
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m pip install meson ninja
+          git worktree add --detach baseline c1184cf
+          meson setup baseline-build baseline -Dsqlite=true --buildtype=release
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          meson compile -C baseline-build dpi_engine
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          qa-runtime/Scripts/python -m scripts.qa_paired_rollback baseline-build/dpi_engine.exe package/staged/bin/dpi_engine.exe --candidate-archive package/candidate.zip
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          git worktree remove baseline
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $workspaceRoot = (Resolve-Path -LiteralPath $env:GITHUB_WORKSPACE).Path
+          foreach ($relative in 'qa-runtime','package/staged') {
+            $expected = [System.IO.Path]::GetFullPath((Join-Path $workspaceRoot $relative))
+            $target = (Resolve-Path -LiteralPath $expected).Path
+            if ($target -ne $expected -or !$target.StartsWith($workspaceRoot + '\', [StringComparison]::OrdinalIgnoreCase)) { throw 'Unexpected uninstall location' }
+            Remove-Item -LiteralPath $target -Recurse -Force
+            if (Test-Path -LiteralPath $target) { throw 'Uninstall left candidate files behind' }
+          }
+
+  native-coverage:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install meson ninja gcovr -r dashboard/requirements.txt
+      - run: meson setup build --buildtype=debug -Dsqlite=true -Db_coverage=true
+      - run: meson test -C build --num-processes 1 --print-errorlogs
+      - run: build/packet_analyzer test_dpi.pcap
+      - run: gcovr --root . --filter 'src/' --filter 'include/' --exclude 'src/test_track_b\.cpp' --json-summary native-coverage.json build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-coverage
+          path: native-coverage.json
+
   # Track A: live capture requires libpcap - build separately on Linux.
   build-live-capture:
     name: Build (Linux, live capture)

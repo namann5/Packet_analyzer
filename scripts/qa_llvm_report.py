@@ -3,6 +3,7 @@ import argparse
 import json
 from pathlib import Path
 import subprocess
+import sys
 
 
 def main():
@@ -23,7 +24,13 @@ def main():
                "-instr-profile", merged, args.build/"dpi_engine.exe"]
     for binary in ("dpi_cli", "packet_analyzer", "test_track_b"):
         command.extend(["-object", args.build/(binary+".exe")])
-    data = json.loads(subprocess.check_output(command))
+    result = subprocess.run(command, capture_output=True, check=True)
+    diagnostics = result.stderr.decode(errors="replace")
+    if diagnostics:
+        print(diagnostics, file=sys.stderr)
+    if "mismatched data" in diagnostics:
+        raise RuntimeError("Ambiguous multi-binary profiles. Use a clean per-translation-unit gcov build.")
+    data = json.loads(result.stdout)
     root = Path(__file__).resolve().parents[1]
     files = {}
     for row in data["data"][0]["files"]:

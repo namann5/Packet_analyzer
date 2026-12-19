@@ -15,8 +15,6 @@ import tempfile
 import time
 
 import httpx
-import psutil
-import websockets
 
 
 def port():
@@ -26,6 +24,8 @@ def port():
 
 
 async def run(engine, capture, minutes, directory):
+    import psutil
+    import websockets
     http_port, ipc_port = port(), port()
     database = directory / "soak.sqlite"
     password = secrets.token_hex(24)
@@ -39,13 +39,14 @@ async def run(engine, capture, minutes, directory):
     url = f"http://127.0.0.1:{http_port}/api/stats"
     auth = {"Authorization": "Basic " + base64.b64encode(f"reader:{password}".encode()).decode()}
     start = time.monotonic()
+    window_start = previous_sample = start
     cycles = snapshots = 0
     total_packets = total_forwarded = total_blocked = 0
     restarted = False
     child = dashboard = None
     try:
         async with httpx.AsyncClient(headers=auth, trust_env=False, timeout=5) as client:
-            while time.monotonic()-start < minutes*60:
+            while previous_sample-window_start < minutes*60:
                 if dashboard is None:
                     dashboard = await asyncio.create_subprocess_exec(sys.executable, "-c", bootstrap,
                         str(database), str(ipc_port), str(http_port), env=env,
@@ -86,12 +87,19 @@ async def run(engine, capture, minutes, directory):
                 proc = psutil.Process(dashboard.pid)
                 usage = proc.cpu_times()
                 cycles += 1
-                print(json.dumps(dict(seconds=time.monotonic()-start, engine_runs=cycles,
+                now = time.monotonic()
+                gap = now-previous_sample
+                if gap > 90:  # The engine invocation itself has a 90-second deadline.
+                    window_start = now
+                    restarted = False
+                previous_sample = now
+                print(json.dumps(dict(seconds=now-start, sample_gap=gap, continuous_seconds=now-window_start, engine_runs=cycles,
                       ws_snapshots=snapshots, sessions=sessions, flows=flows, db_bytes=database.stat().st_size,
                       dashboard_pid=dashboard.pid, dashboard_rss=proc.memory_info().rss,
+                      dashboard_handles=proc.num_handles() if os.name=="nt" else proc.num_fds(),
                       dashboard_cpu_seconds=usage.user+usage.system, api_ms=latency, packets=total_packets,
                       forwarded=total_forwarded, blocked=total_blocked)), flush=True)
-                if not restarted and time.monotonic()-start >= minutes*30:
+                if not restarted and now-window_start >= minutes*30:
                     dashboard.terminate()
                     await dashboard.wait()
                     dashboard = None

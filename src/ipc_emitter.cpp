@@ -318,7 +318,7 @@ bool IPCEmitter::internalSend(const std::string& line) {
         total_sent += static_cast<size_t>(bytes_sent);
     }
 
-    return true;
+    return total_sent == frame.size();
 }
 
 void IPCEmitter::senderLoop() {
@@ -343,6 +343,9 @@ void IPCEmitter::senderLoop() {
             if (!internalSend(line)) {
                 closeSocket();
             }
+#ifdef DPI_QA_IPC_WITNESS
+            else std::clog << line;  // Only the synthetic fixture executable enables this.
+#endif
         }
     }
 }
