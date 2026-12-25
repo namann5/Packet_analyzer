@@ -27,6 +27,12 @@ public:
     bool sendRawJson(const std::string& json_str);
 
     bool offerRawJson(const std::string& json_str);
+#ifdef DPI_QA_IPC_WITNESS
+    size_t stagingDepth() const { return queue_.size(); }
+    uint64_t durableCount() const { return accepted_.load(); }
+    uint64_t rejectedCount() const { return rejected_.load(); }
+    uint64_t completedCount() const { return written_.load(); }
+#endif
 
     // JSON string escaping helper
     static std::string escapeJSONString(const std::string& input);

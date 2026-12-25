@@ -1343,6 +1343,13 @@ body {
 }
 
 @media (max-width: 640px) {
+  #pkt-empty-row .empty-state-box {
+    position: sticky;
+    left: 0;
+    max-width: calc(100vw - 20px);
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
   .pipeline-strip {
     grid-template-columns: 1fr;
   }

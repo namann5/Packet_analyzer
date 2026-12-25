@@ -188,17 +188,19 @@ def main() -> None:
     anomalies_sent = 0
 
     while True:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         try:
             print(f"[+] Connecting to dashboard at {args.host}:{args.port}...")
-            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
             sock.connect((args.host, args.port))
             print(f"[✓] Connected successfully! Streaming events...\n")
             break
         except ConnectionRefusedError:
+            sock.close()
             print("[-] Connection refused. Ensure dashboard server is running (uvicorn dashboard.server:app).")
             print("    Retrying in 2 seconds (Ctrl+C to abort)...")
             time.sleep(2.0)
         except KeyboardInterrupt:
+            sock.close()
             print("\nAborted.")
             sys.exit(0)
 

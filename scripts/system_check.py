@@ -146,7 +146,6 @@ def main() -> int:
         ("starlette", "ASGI toolkit"),
         ("uvicorn", "ASGI server"),
         ("websockets", "WebSocket protocol"),
-        ("reportlab", "PDF generation"),
         ("pytest", "Test runner"),
         ("httpx", "HTTP client / TestClient"),
         ("pydantic", "Data validation"),

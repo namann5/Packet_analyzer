@@ -35,7 +35,7 @@ if __name__ == "__main__":
     # Direct execution puts dashboard/ on sys.path; root-level ai_agent needs
     # the repository root as well.
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from xml.sax.saxutils import escape as xml_escape
+from dashboard.pdf_report import render_pdf
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, Response
@@ -772,13 +772,14 @@ class ConnectionManager:
         # Idempotent removal prevents ValueError on concurrent disconnect
         self._clients.discard(ws)
 
-    async def send(self, ws: WebSocket, data: dict) -> bool:
+    async def send(self, ws: WebSocket, data: dict, encoded: str | None = None) -> bool:
         try:
             if isinstance(ws, WebSocket) and _protected_dashboard(ws) and not _reader_authenticated(ws):
                 self.disconnect(ws)
                 await asyncio.wait_for(ws.close(code=1008), self._send_timeout)
                 return False
-            await asyncio.wait_for(ws.send_json(data), self._send_timeout)
+            operation = ws.send_text(encoded) if encoded is not None and isinstance(ws, WebSocket) else ws.send_json(data)
+            await asyncio.wait_for(operation, self._send_timeout)
             return True
         except Exception:
             self.disconnect(ws)
@@ -789,7 +790,10 @@ class ConnectionManager:
             return False
 
     async def broadcast(self, data: dict) -> None:
-        await asyncio.gather(*(self.send(ws, data) for ws in tuple(self._clients)))
+        clients = tuple(self._clients)
+        if clients:
+            encoded = json.dumps(data, separators=(",", ":"), ensure_ascii=False)
+            await asyncio.gather(*(self.send(ws, data, encoded) for ws in clients))
 
 
 manager = ConnectionManager()
@@ -1019,7 +1023,10 @@ async def get_events(
     src_ip: Optional[str] = Query(None),
 ) -> list[dict[str, Any]]:
     """Recent anomaly/security events from the database with filters."""
-    return db_manager.get_recent_events(limit=limit, offset=offset, event_type=type, src_ip=src_ip)
+    # Open, query and close on the same worker, including any SQLite lock wait.
+    return await asyncio.to_thread(
+        db_manager.get_recent_events, limit=limit, offset=offset, event_type=type, src_ip=src_ip
+    )
 
 
 VALID_RULE_KINDS = {"ip", "domain", "app"}
@@ -1651,236 +1658,29 @@ def _render_html_report() -> str:
 
 @app.get("/api/report")
 async def export_report(format: Literal["html", "pdf"] = "html"):
-    """
-    Export a snapshot report.
-    ?format=html  → HTML file download
-    ?format=pdf   → PDF file download (requires reportlab)
-    """
-    html_content = _render_html_report()
-
+    """Download the current dashboard snapshot as HTML or PDF."""
     if format == "pdf":
-        try:
-            from io import BytesIO
+        snap = state.stats_snapshot()
+        summary = [
+            ("Total Packets", f"{snap['total_packets']:,}"),
+            ("Total Bytes", f"{_fmt_bytes(snap['total_bytes'])} ({snap['total_bytes']:,} B)"),
+            ("Throughput", f"{_fmt_bps(snap['throughput_bps'])} ({snap['throughput_bps']:,.0f} bps)"),
+            ("Blocked Total", snap["blocked_total"]),
+            ("Port Scan Alerts", snap["scan_alerts"]),
+            ("SYN Flood Alerts", snap["syn_flood_alerts"]),
+            ("DNS Tunnel Alerts", snap["dns_tunnel_alerts"]),
+            ("Malicious Blocks", snap["malicious_domain_blocks"]),
+            ("VPN Detections", snap["vpn_detections"]),
+            ("VPN Blocks", snap["vpn_blocks"]),
+        ]
+        alerts = [_summarize_alert_event(ev) for ev in list(state.events)[:25]]
+        return Response(
+            content=render_pdf(summary, alerts, snap["app_breakdown"], snap["blocked_reasons"], VPN_ACTION),
+            media_type="application/pdf",
+            headers={"Content-Disposition": "attachment; filename=dpi_report.pdf"},
+        )
 
-            from reportlab.lib import colors
-            from reportlab.lib.pagesizes import A4
-            from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
-            from reportlab.platypus import (
-                Paragraph,
-                SimpleDocTemplate,
-                Spacer,
-                Table,
-                TableStyle,
-            )
-
-            snap = state.stats_snapshot()
-            buf = BytesIO()
-            doc = SimpleDocTemplate(
-                buf,
-                pagesize=A4,
-                leftMargin=36,
-                rightMargin=36,
-                topMargin=36,
-                bottomMargin=36,
-            )
-            styles = getSampleStyleSheet()
-            title_style = ParagraphStyle(
-                "EnterpriseTitle",
-                parent=styles["Title"],
-                textColor=colors.HexColor("#0f172a"),
-                fontSize=18,
-                spaceAfter=4,
-            )
-            heading_style = ParagraphStyle(
-                "EnterpriseHeading",
-                parent=styles["Heading2"],
-                textColor=colors.HexColor("#1f6feb"),
-                fontSize=12,
-                spaceBefore=10,
-                spaceAfter=6,
-            )
-            story = []
-
-            story.append(Paragraph("Packet Analyzer Pro — DPI Report", title_style))
-            story.append(
-                Paragraph(
-                    f"Generated: {time.strftime('%Y-%m-%d %H:%M:%S')} &nbsp;|&nbsp; "
-                    f"VPN Policy: {xml_escape(VPN_ACTION.upper())}",
-                    styles["Normal"],
-                )
-            )
-            story.append(Spacer(1, 14))
-
-            story.append(Paragraph("Stage 01–04 Telemetry Summary", heading_style))
-            summary_rows = [
-                ["Metric", "Value", "Metric", "Value"],
-                [
-                    "Total Packets",
-                    f"{snap['total_packets']:,}",
-                    "Port Scan Alerts",
-                    str(snap["scan_alerts"]),
-                ],
-                [
-                    "Total Bytes",
-                    f"{_fmt_bytes(snap['total_bytes'])} ({snap['total_bytes']:,} B)",
-                    "SYN Flood Alerts",
-                    str(snap["syn_flood_alerts"]),
-                ],
-                [
-                    "Throughput",
-                    f"{_fmt_bps(snap['throughput_bps'])} ({snap['throughput_bps']:,.0f} bps)",
-                    "DNS Tunnel Alerts",
-                    str(snap["dns_tunnel_alerts"]),
-                ],
-                [
-                    "Blocked Total",
-                    f"{snap['blocked_total']:,}",
-                    "Malicious Blocks",
-                    str(snap["malicious_domain_blocks"]),
-                ],
-                [
-                    "VPN Detections",
-                    str(snap["vpn_detections"]),
-                    "VPN Blocks",
-                    str(snap["vpn_blocks"]),
-                ],
-            ]
-            summary_table = Table(summary_rows, colWidths=[115, 145, 115, 145])
-            summary_table.setStyle(
-                TableStyle(
-                    [
-                        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#131a26")),
-                        ("TEXTCOLOR", (0, 0), (-1, 0), colors.whitesmoke),
-                        ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
-                        ("FONTSIZE", (0, 0), (-1, -1), 9),
-                        ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#cbd5e1")),
-                        ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#f8fafc")]),
-                        ("PADDING", (0, 0), (-1, -1), 6),
-                    ]
-                )
-            )
-            story.append(summary_table)
-            story.append(Spacer(1, 12))
-
-            story.append(Paragraph("Recent Security Alerts", heading_style))
-            recent_events = list(state.events)[:25]
-            if recent_events:
-                ev_table_rows = [["Time", "Type", "Action", "Detail"]]
-                for ev in recent_events:
-                    ts_str, atype, action, detail_text = _summarize_alert_event(ev)
-                    ev_table_rows.append(
-                        [
-                            ts_str,
-                            atype,
-                            action,
-                            Paragraph(xml_escape(detail_text[:120]), styles["Normal"]),
-                        ]
-                    )
-                ev_table = Table(ev_table_rows, colWidths=[60, 95, 65, 300])
-                ev_table.setStyle(
-                    TableStyle(
-                        [
-                            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#131a26")),
-                            ("TEXTCOLOR", (0, 0), (-1, 0), colors.whitesmoke),
-                            ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
-                            ("FONTSIZE", (0, 0), (-1, -1), 8.5),
-                            ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#cbd5e1")),
-                            ("VALIGN", (0, 0), (-1, -1), "TOP"),
-                            ("PADDING", (0, 0), (-1, -1), 5),
-                        ]
-                    )
-                )
-                story.append(ev_table)
-            else:
-                story.append(
-                    Paragraph("No security alerts recorded during this session.", styles["Normal"])
-                )
-            story.append(Spacer(1, 12))
-
-            story.append(Paragraph("Application Breakdown", heading_style))
-            app_items = sorted(snap["app_breakdown"].items(), key=lambda x: -x[1])
-            if app_items:
-                total_app_pkts = max(1, sum(c for _, c in app_items))
-                app_rows = [["Application", "Packets", "Share"]]
-                for app_name, count in app_items:
-                    app_rows.append(
-                        [
-                            str(app_name),
-                            f"{count:,}",
-                            f"{(count / total_app_pkts) * 100:.1f}%",
-                        ]
-                    )
-                app_table = Table(app_rows, colWidths=[260, 130, 130])
-                app_table.setStyle(
-                    TableStyle(
-                        [
-                            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#131a26")),
-                            ("TEXTCOLOR", (0, 0), (-1, 0), colors.whitesmoke),
-                            ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
-                            ("FONTSIZE", (0, 0), (-1, -1), 9),
-                            ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#cbd5e1")),
-                            ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#f8fafc")]),
-                            ("PADDING", (0, 0), (-1, -1), 5),
-                        ]
-                    )
-                )
-                story.append(app_table)
-            else:
-                story.append(
-                    Paragraph("No application traffic recorded yet.", styles["Normal"])
-                )
-            story.append(Spacer(1, 12))
-
-            story.append(Paragraph("Blocked Traffic by Reason", heading_style))
-            blocked_items = sorted(snap["blocked_reasons"].items(), key=lambda x: -x[1])
-            if blocked_items:
-                total_blk = max(1, sum(c for _, c in blocked_items))
-                blk_rows = [["Reason", "Count", "Share"]]
-                for reason, count in blocked_items:
-                    blk_rows.append(
-                        [
-                            str(reason),
-                            f"{count:,}",
-                            f"{(count / total_blk) * 100:.1f}%",
-                        ]
-                    )
-                blk_table = Table(blk_rows, colWidths=[260, 130, 130])
-                blk_table.setStyle(
-                    TableStyle(
-                        [
-                            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#131a26")),
-                            ("TEXTCOLOR", (0, 0), (-1, 0), colors.whitesmoke),
-                            ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
-                            ("FONTSIZE", (0, 0), (-1, -1), 9),
-                            ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#cbd5e1")),
-                            ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#f8fafc")]),
-                            ("PADDING", (0, 0), (-1, -1), 5),
-                        ]
-                    )
-                )
-                story.append(blk_table)
-            else:
-                story.append(
-                    Paragraph("No blocked traffic recorded.", styles["Normal"])
-                )
-
-            doc.build(story)
-            pdf_bytes = buf.getvalue()
-
-            return Response(
-                content=pdf_bytes,
-                media_type="application/pdf",
-                headers={
-                    "Content-Disposition": "attachment; filename=dpi_report.pdf"
-                },
-            )
-
-        except ImportError:
-            return Response(
-                content="reportlab not installed. Run: pip install reportlab",
-                status_code=500,
-            )
-
+    html_content = _render_html_report()
     # Default: HTML
     return Response(
         content=html_content,

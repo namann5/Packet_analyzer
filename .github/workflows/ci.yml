@@ -141,7 +141,15 @@ jobs:
           }
 
   native-coverage:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      CC: gcc
+      CXX: g++
+      CXXFLAGS: ${{ matrix.os == 'windows-latest' && '-D_WIN32_WINNT=0x0A00' || '' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -152,11 +160,13 @@ jobs:
       - run: meson compile -C build
       - run: meson test -C build --num-processes 1 --print-errorlogs
       - run: build/packet_analyzer test_dpi.pcap
+      - run: python -m scripts.qa_outbox_recovery build/qa_ipc_sender${{ runner.os == 'Windows' && '.exe' || '' }}
       - run: gcovr --root . --filter 'src/' --filter 'include/' --exclude 'src/test_track_b\.cpp' --json-summary native-coverage.json build
       - uses: actions/upload-artifact@v4
         with:
-          name: native-coverage
+          name: native-coverage-${{ matrix.os }}
           path: native-coverage.json
+      - run: python -m scripts.qa_coverage_gate native-coverage.json
 
   # Track A: live capture requires libpcap - build separately on Linux.
   build-live-capture:
@@ -210,8 +220,12 @@ jobs:
           UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
           TSAN_OPTIONS: halt_on_error=1
   dashboard:
-    name: Dashboard (Python)
-    runs-on: ubuntu-latest
+    name: Dashboard (Python, ${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -232,4 +246,10 @@ jobs:
         run: |
           python -m coverage run --branch --source=dashboard,ai_agent --omit='*/test_*.py' -m pytest dashboard tests test_m5_harness.py
           python -m coverage report -m
-          python -m pip_audit -r dashboard/requirements.txt
+          python -m coverage json -o python-coverage.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: python-coverage-${{ matrix.os }}
+          path: python-coverage.json
+      - run: python -m pip_audit -r dashboard/requirements.txt
+      - run: python -m scripts.qa_coverage_gate python-coverage.json

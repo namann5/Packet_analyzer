@@ -162,6 +162,8 @@ if get_option('tests')
   test_track_b = executable(
     'test_track_b',
     files(
+      'src/connection_tracker.cpp',
+      'src/rule_manager.cpp',
       'src/test_track_b.cpp',
       'src/anomaly_detector.cpp',
       'src/blocklist.cpp',

@@ -663,6 +663,9 @@ function updateThroughputChart(bps) {
   emptyEl.style.display = "none";
   svgEl.style.display = "block";
 
+  svgEl.setAttribute("aria-label",
+    `Throughput over 30 seconds. Current ${fmtBps(val)}. Peak ${fmtBps(Math.max(...tpValues))}.`);
+
   // Sane damped Y-axis scaling so bursts don't cause erratic vertical jumps
   const windowPeak = Math.max(...tpValues, 100);
   smoothedMaxBps = Math.max(windowPeak * 1.15, smoothedMaxBps * 0.88, 1000);
