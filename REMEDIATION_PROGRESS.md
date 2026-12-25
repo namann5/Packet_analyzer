@@ -1,5 +1,23 @@
 # Local remediation register
 
+## Candidate 009eb0c
+
+Verified revision `009eb0cb6491ee9dedc022b4c41ac057108d3c8d`. Fifteen of sixteen hosted jobs passed. [Exact candidate run](https://github.com/namann5/Packet_analyzer/actions/runs/51771493586).
+
+Continuous duration 3,623.8 s; longest sampling gap 32.74 s; exit 0. Across 112 native replays and 112 authenticated WebSocket snapshots, 8,624,000 packets = 6,832,672 forwarded + 1,791,328 blocked. After the final marker, 1,516,145 durable admissions = 1,516,145 stored receipts; zero rejected, zero pending, SQLite integrity ok. The dashboard restarted. API p50/p95/p99 in this endurance workload were 2.02/2.29/2.39 ms. Peak sampled dashboard RSS was 57.68 MiB. The previous hour completed 311 replays and offered more events. These were different offered rates. Neither run establishes maximum sustained capacity or leak freedom. Exact identity equality was independently checked by the three crash fixtures (24 IDs per boundary); the soak checked cumulative accounting and receiver uniqueness.
+
+| Gate | Baseline | Candidate | Target | Status | Evidence | Remaining risk |
+|---|---|---|---|---|---|---|
+| IPC recovery | Accepted events volatile | Producer crash before send, during frame and after commit; 24/24 distinct IDs each | Identity-preserving restart | Pass | outbox-crashes.log | Applies after durable admission |
+| END-01 | Local host interrupted | 3,623.8 continuous seconds and clean drain | 60 minutes | Pass | hour.jsonl and hour.exit | Deployment sizing |
+| Delivery capacity | Earlier hour rejected 4,144,439 offers | Zero rejected in 112-replay hour | Sustain documented test workload | Pass for this run | hour.jsonl | Previous 311-replay rate unverified |
+| PERF | 200-client p95 78?101 ms | 51.8?57.5 ms | <50 ms | Fail | batch-load-*.jsonl | Tail latency |
+| Coverage | Four thresholds unmet | Four thresholds unmet | Python 85/75; native 80/70 | Fail | coverage JSON | Unexercised paths |
+| Deployment | Live log verifier failed | Live capture, clean install and rollback passed | All mandatory gates | Partial | Hosted jobs | Dependency scan failed |
+| Dependency audit | Pillow finding | Finding persists | Clean audit | Fail | Hosted Dashboard job | No published fix reported |
+| Accessibility | Browser smoke | Three browser engines and keyboard checks | Manual and automated verification | Partial | browser jobs and batch-keyboard.jsonl | Screen-reader validation |
+
+
 ## Phase II hosted verification
 
 Tested revision a9b5d5424998e79dda5666a936df146945bc5c29. [Hosted execution](https://github.com/namann5/Packet_analyzer/actions/runs/51762388473).

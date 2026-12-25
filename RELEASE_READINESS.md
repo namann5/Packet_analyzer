@@ -1,5 +1,14 @@
 # Release readiness
 
+## Candidate 009eb0c
+
+Verified revision `009eb0cb6491ee9dedc022b4c41ac057108d3c8d`. Fifteen of sixteen hosted jobs passed. [Exact candidate run](https://github.com/namann5/Packet_analyzer/actions/runs/51771493586).
+
+Provisional engineering assessment **83/100** (formal baseline 79). Functional correctness 23/25 for verified enforcement and explicit protocol limits; security 17/20 for tested controls with an open dependency finding; performance 9/15 for improved tails with 200-client p95 misses; reliability 9/10 for durable restart and hour-long recovery with deployment-specific capacity limits; UI/UX 8/10 for three browser engines, keyboard traversal and axe on tested views, with manual screen-reader behavior unverified; code quality 9/10 for exercised sanitizer and build paths; automated coverage 4/5 for reproducible metrics below target; deployment 4/5 for verified live capture and clean-host rollback with a failing release gate. Local development GO. Isolated portfolio demonstration CONDITIONAL GO. Internal beta and production NO-GO.
+
+Hosted pytest passed 91 cases. The subsequent mandatory pip-audit failed on Pillow 13.0.0, CVE-2026-137940, with no fix version in the audit output. The checked package index still listed 13.0.0 as latest. Operational secret distribution and real deployment ACLs remain unverified.
+
+
 ## Phase II hosted verification
 
 Tested revision a9b5d5424998e79dda5666a936df146945bc5c29. [Hosted execution](https://github.com/namann5/Packet_analyzer/actions/runs/51762388473).

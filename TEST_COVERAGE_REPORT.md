@@ -1,5 +1,12 @@
 # Test coverage and reproduction
 
+## Candidate 009eb0c
+
+Verified revision `009eb0cb6491ee9dedc022b4c41ac057108d3c8d`. Fifteen of sixteen hosted jobs passed. [Exact candidate run](https://github.com/namann5/Packet_analyzer/actions/runs/51771493586).
+
+Python: 91 passed, 1206/1522 statements (79.24%), 314/478 branches (65.69%). Hosted Linux GCC: 3,129/4,609 lines (67.89%), 3,137/8,245 branches (38.05%). Windows LLVM MinGW: 3,681/5,143 lines (71.57%), 3,058/7,155 branches (42.74%). All coverage targets remain open. Local raw files: closure-py.json, closure-uncovered.txt, batch-native-coverage.json and batch-uncovered.txt under build-final.
+
+
 ## Phase II hosted verification
 
 Tested revision a9b5d5424998e79dda5666a936df146945bc5c29. [Hosted execution](https://github.com/namann5/Packet_analyzer/actions/runs/51762388473).

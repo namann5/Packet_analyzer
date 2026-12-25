@@ -1,5 +1,12 @@
 # Reliability test report
 
+## Candidate 009eb0c
+
+Verified revision `009eb0cb6491ee9dedc022b4c41ac057108d3c8d`. Fifteen of sixteen hosted jobs passed. [Exact candidate run](https://github.com/namann5/Packet_analyzer/actions/runs/51771493586).
+
+Continuous duration 3,623.8 s; longest sampling gap 32.74 s; exit 0. Across 112 native replays and 112 authenticated WebSocket snapshots, 8,624,000 packets = 6,832,672 forwarded + 1,791,328 blocked. After the final marker, 1,516,145 durable admissions = 1,516,145 stored receipts; zero rejected, zero pending, SQLite integrity ok. The dashboard restarted. API p50/p95/p99 in this endurance workload were 2.02/2.29/2.39 ms. Peak sampled dashboard RSS was 57.68 MiB. The previous hour completed 311 replays and offered more events. These were different offered rates. Neither run establishes maximum sustained capacity or leak freedom. Exact identity equality was independently checked by the three crash fixtures (24 IDs per boundary); the soak checked cumulative accounting and receiver uniqueness.
+
+
 ## Phase II hosted verification
 
 Tested revision a9b5d5424998e79dda5666a936df146945bc5c29. [Hosted execution](https://github.com/namann5/Packet_analyzer/actions/runs/51762388473).

@@ -1,5 +1,18 @@
 # Packet Analyzer remediation assessment
 
+## Candidate 009eb0c
+
+Verified revision `009eb0cb6491ee9dedc022b4c41ac057108d3c8d`. Fifteen of sixteen hosted jobs passed. [Exact candidate run](https://github.com/namann5/Packet_analyzer/actions/runs/51771493586).
+
+Continuous duration 3,623.8 s; longest sampling gap 32.74 s; exit 0. Across 112 native replays and 112 authenticated WebSocket snapshots, 8,624,000 packets = 6,832,672 forwarded + 1,791,328 blocked. After the final marker, 1,516,145 durable admissions = 1,516,145 stored receipts; zero rejected, zero pending, SQLite integrity ok. The dashboard restarted. API p50/p95/p99 in this endurance workload were 2.02/2.29/2.39 ms. Peak sampled dashboard RSS was 57.68 MiB. The previous hour completed 311 replays and offered more events. These were different offered rates. Neither run establishes maximum sustained capacity or leak freedom. Exact identity equality was independently checked by the three crash fixtures (24 IDs per boundary); the soak checked cumulative accounting and receiver uniqueness.
+
+Three independent-client 200-client repetitions measured p95/p99 of 57.5/80.6, 51.8/61.9 and 53.9/90.4 ms. Each missed p95 <50 ms and met p99 <200 ms. All three trials at 10, 50 and 100 clients met both deadlines. HTTP errors were zero at all measured levels. The native scaling sweep stopped during mixed 10M warm-up; no complete 10M or single-flow result is claimed.
+
+Python: 91 passed, 1206/1522 statements (79.24%), 314/478 branches (65.69%). Hosted Linux GCC: 3,129/4,609 lines (67.89%), 3,137/8,245 branches (38.05%). Windows LLVM MinGW: 3,681/5,143 lines (71.57%), 3,058/7,155 branches (42.74%). All coverage targets remain open. Local raw files: closure-py.json, closure-uncovered.txt, batch-native-coverage.json and batch-uncovered.txt under build-final.
+
+Provisional engineering assessment **83/100** (formal baseline 79). Functional correctness 23/25 for verified enforcement and explicit protocol limits; security 17/20 for tested controls with an open dependency finding; performance 9/15 for improved tails with 200-client p95 misses; reliability 9/10 for durable restart and hour-long recovery with deployment-specific capacity limits; UI/UX 8/10 for three browser engines, keyboard traversal and axe on tested views, with manual screen-reader behavior unverified; code quality 9/10 for exercised sanitizer and build paths; automated coverage 4/5 for reproducible metrics below target; deployment 4/5 for verified live capture and clean-host rollback with a failing release gate. Local development GO. Isolated portfolio demonstration CONDITIONAL GO. Internal beta and production NO-GO.
+
+
 ## Phase II hosted verification
 
 Tested revision a9b5d5424998e79dda5666a936df146945bc5c29. [Hosted execution](https://github.com/namann5/Packet_analyzer/actions/runs/51762388473).

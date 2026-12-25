@@ -1,5 +1,12 @@
 # Packet Analyzer defect verification
 
+## Candidate 009eb0c
+
+Verified revision `009eb0cb6491ee9dedc022b4c41ac057108d3c8d`. Fifteen of sixteen hosted jobs passed. [Exact candidate run](https://github.com/namann5/Packet_analyzer/actions/runs/51771493586).
+
+The Linux live-capture verifier passed with separate streams. Atomic batch rollback, receipt replay and retention checks passed. The dependency finding and p95 failure remain open.
+
+
 ## Phase II hosted verification
 
 Tested revision a9b5d5424998e79dda5666a936df146945bc5c29. [Hosted execution](https://github.com/namann5/Packet_analyzer/actions/runs/51762388473).

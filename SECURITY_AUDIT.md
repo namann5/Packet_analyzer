@@ -1,5 +1,12 @@
 # Security audit
 
+## Candidate 009eb0c
+
+Verified revision `009eb0cb6491ee9dedc022b4c41ac057108d3c8d`. Fifteen of sixteen hosted jobs passed. [Exact candidate run](https://github.com/namann5/Packet_analyzer/actions/runs/51771493586).
+
+Hosted pytest passed 91 cases. The subsequent mandatory pip-audit failed on Pillow 13.0.0, CVE-2026-137940, with no fix version in the audit output. The checked package index still listed 13.0.0 as latest. Operational secret distribution and real deployment ACLs remain unverified.
+
+
 ## Phase II hosted verification
 
 Tested revision a9b5d5424998e79dda5666a936df146945bc5c29. [Hosted execution](https://github.com/namann5/Packet_analyzer/actions/runs/51762388473).
