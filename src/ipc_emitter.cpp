@@ -102,20 +102,32 @@ IPCEmitter::IPCEmitter() : auth_key_(PortableNet::getEnv("DPI_IPC_KEY")),
 #ifdef _WIN32
     initWSA();
 #endif
+    const auto path = PortableNet::getEnv("DPI_IPC_OUTBOX");
+    if (!path.empty()) {
+        if (auth_key_.empty()) throw std::runtime_error("A telemetry outbox requires authenticated IPC");
+        auto limit = PortableNet::getEnv("DPI_IPC_OUTBOX_MIB");
+        if (limit.empty()) limit = "64";
+        if (limit.size() > 4 || limit.find_first_not_of("0123456789") != std::string::npos ||
+            std::stoul(limit) < 1 || std::stoul(limit) > 4096)
+            throw std::runtime_error("DPI_IPC_OUTBOX_MIB must be 1..4096");
+        outbox_ = std::make_unique<TelemetryOutbox>(path, static_cast<unsigned>(std::stoul(limit)));
+    }
     running_ = true;
+    if (outbox_) spool_writer_ = std::thread(&IPCEmitter::persistOffers, this);
     sender_thread_ = std::thread(&IPCEmitter::senderLoop, this);
 }
 
 IPCEmitter::~IPCEmitter() {
     running_ = false;
     queue_.shutdown();
+    if (spool_writer_.joinable()) spool_writer_.join();
     closeSocket();
     if (sender_thread_.joinable()) {
         sender_thread_.join();
     }
     std::clog << "[ipc] accepted=" << accepted_ << " rejected=" << rejected_
               << " completed_deliveries=" << written_ << " incomplete_at_exit="
-              << (accepted_.load() - written_.load()) << '\n';
+              << (outbox_ ? "see-outbox" : std::to_string(accepted_.load() - written_.load())) << '\n';
 #ifdef _WIN32
     cleanupWSA();
 #endif
@@ -152,6 +164,7 @@ bool IPCEmitter::connect(const std::string& host, uint16_t port) {
     if (host_ == host && port_ == port && connected_) {
         return true;
     }
+    endpoint_ready_ = true;
     host_ = host;
     port_ = port;
     closeSocketUnlocked();
@@ -344,12 +357,33 @@ bool IPCEmitter::internalSend(const std::string& line) {
 
 void IPCEmitter::senderLoop() {
     while (running_) {
-        auto item = queue_.popWithTimeout(std::chrono::milliseconds(50));
-        if (!item) continue;
-        const auto line = *item + "\n";
+        std::string line;
+        std::int64_t row = 0;
+        if (outbox_) {
+            try {
+                if (!endpoint_ready_ || !outbox_->oldest(row, line)) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                    continue;
+                }
+            } catch (const std::runtime_error& error) {
+                std::clog << error.what() << '\n';
+                std::this_thread::sleep_for(std::chrono::seconds(1));
+                continue;
+            }
+        } else {
+            auto item = queue_.popWithTimeout(std::chrono::milliseconds(50));
+            if (!item) continue;
+            line = std::move(*item);
+        }
+        line += '\n';
         // Keep the head item across reconnection. Producers continue using bounded tryPush.
         while (running_) {
             if (internalConnect() && internalSend(line)) {
+                if (outbox_ && !outbox_->acknowledge(row)) {
+                    std::clog << "[ipc] failed to retire committed outbox event\n";
+                    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                    continue;
+                }
                 ++written_;
 #ifdef DPI_QA_IPC_WITNESS
                 std::clog << line;
@@ -362,20 +396,48 @@ void IPCEmitter::senderLoop() {
     }
 }
 
-bool IPCEmitter::sendRawJson(const std::string& json_str) {
+std::string IPCEmitter::prepareFrame(const std::string& json_str) {
+    if (json_str.size() > 60000) return {};
     std::string line = json_str;
     if (!auth_key_.empty()) {
         const auto start = line.find_first_not_of(" \r\n\t");
         if (producer_id_.empty() || start == std::string::npos || line[start] != '{') {
-            ++rejected_;
-            return false;
+            return {};
         }
         const auto id = producer_id_ + ":" + std::to_string(sequence_.fetch_add(1));
         const auto next = line.find_first_not_of(" \r\n\t", start + 1);
-        line.insert(start + 1, "\"delivery_ack\":true,\"delivery_id\":\"" + id + "\"" +
+        const std::string mode = outbox_ ? "\"durable\":true," : "";
+        line.insert(start + 1, mode + "\"delivery_ack\":true,\"delivery_id\":\"" + id + "\"" +
                     (next != std::string::npos && line[next] == '}' ? "" : ","));
     }
-    if (running_ && queue_.tryPush(std::move(line))) {
+    return line;
+}
+
+void IPCEmitter::persistOffers() {
+    while (auto item = queue_.pop()) {
+        std::vector<std::string> batch;
+        batch.push_back(std::move(*item));
+        while (batch.size() < 256) {
+            auto next = queue_.popWithTimeout(std::chrono::milliseconds(0));
+            if (!next) break;
+            batch.push_back(std::move(*next));
+        }
+        if (outbox_->append(batch)) accepted_ += batch.size();
+        else rejected_ += batch.size();
+    }
+}
+
+bool IPCEmitter::offerRawJson(const std::string& json_str) {
+    if (!outbox_) return sendRawJson(json_str);
+    auto line = prepareFrame(json_str);
+    if (running_ && !line.empty() && queue_.tryPush(std::move(line))) return true;
+    ++rejected_;
+    return false;
+}
+
+bool IPCEmitter::sendRawJson(const std::string& json_str) {
+    auto line = prepareFrame(json_str);
+    if (running_ && !line.empty() && (outbox_ ? outbox_->append({line}) : queue_.tryPush(std::move(line)))) {
         ++accepted_;
         return true;
     }
@@ -410,7 +472,7 @@ void IPCEmitter::emitAppClassified(const FiveTuple& tuple,
        << "\"reason\":" << (safe_reason.empty() ? "null" : ("\"" + safe_reason + "\""))
        << "}";
 
-    sendRawJson(ss.str());
+    offerRawJson(ss.str());
 }
 
 void IPCEmitter::emitAnomaly(const std::string& type,
@@ -430,7 +492,7 @@ void IPCEmitter::emitAnomaly(const std::string& type,
        << "\"ports_seen\":" << ports_seen
        << "}}";
 
-    sendRawJson(ss.str());
+    offerRawJson(ss.str());
 }
 
 void IPCEmitter::emitStats(const DPIStats& stats, double throughput_bps) {
@@ -443,6 +505,9 @@ void IPCEmitter::emitStats(const DPIStats& stats, double throughput_bps) {
        << "\"total_packets\":" << stats.total_packets.load() << ","
        << "\"total_bytes\":" << stats.total_bytes.load() << ","
        << "\"throughput_bps\":" << std::fixed << std::setprecision(2) << throughput_bps << ","
+       << "\"telemetry_rejected\":" << rejected_.load() << ","
+       << "\"telemetry_completed\":" << written_.load() << ","
+       << "\"telemetry_staging_depth\":" << queue_.size() << ","
        << "\"app_breakdown\":{";
 
     bool first = true;
@@ -472,7 +537,7 @@ void IPCEmitter::emitStats(const DPIStats& stats, double throughput_bps) {
        << "\"dns_tunnel_alerts\":" << stats.dns_tunnel_alerts.load()
        << "}";
 
-    sendRawJson(ss.str());
+    offerRawJson(ss.str());
 }
 
 } // namespace DPI

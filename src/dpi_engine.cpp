@@ -150,7 +150,7 @@ bool DPIEngine::initialize() {
         // (Anomaly frames are already emitted via configureTelemetry)
         EventSink::instance().setCallback([this](const std::string& json_str) {
             if (ipc_emitter_ && json_str.find("\"security_alert\"") != std::string::npos) {
-                ipc_emitter_->sendRawJson(json_str);
+                ipc_emitter_->offerRawJson(json_str);
             }
         });
     }

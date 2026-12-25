@@ -18,6 +18,8 @@ jobs:
           python-version: '3.12'
       - run: pip install meson ninja psutil -r dashboard/requirements.txt
       - run: meson setup build --buildtype=release -Dsqlite=true && meson compile -C build
+      - name: Verify durable producer crash boundaries
+        run: python -m scripts.qa_outbox_recovery build/qa_ipc_sender > build/outbox-crashes.log
       - name: Generate isolated repeated replay
         run: |
           python - <<'PY'
@@ -36,4 +38,6 @@ jobs:
         if: always()
         with:
           name: endurance-evidence
-          path: build/hour.*
+          path: |
+            build/hour.*
+            build/outbox-crashes.log

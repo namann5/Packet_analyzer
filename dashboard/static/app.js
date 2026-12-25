@@ -1157,6 +1157,14 @@ function updateStatsUI(d) {
   document.getElementById("tb-buf").textContent = buf;
   document.getElementById("tb-dropped").textContent = blocked;
 
+  const warning = document.getElementById("telemetry-warning");
+  if (warning) {
+    warning.hidden = !(d.telemetry_rejected > 0);
+    if (!warning.hidden) {
+      const message = `Telemetry incomplete: ${d.telemetry_rejected} rejected`;
+      if (warning.textContent !== message) warning.textContent = message;
+    }
+  }
   const idlePill = document.getElementById("tb-idle-pill");
   if (idlePill) {
     idlePill.textContent = curr === 0 ? "Awaiting traffic" : `${pps} pps live`;

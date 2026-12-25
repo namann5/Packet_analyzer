@@ -113,6 +113,7 @@ class DashboardState:
         # app_name -> packet count
         self.app_breakdown: dict[str, int] = {}
 
+        self.telemetry = {}
         self.blocked_total: int = 0
         self.blocked_reasons: dict[str, int] = {}
 
@@ -145,7 +146,7 @@ class DashboardState:
         event = self._prepare(event)
         if event is None:
             return None
-        if event.get("event") in ("security_alert", "anomaly", "app_classified"):
+        if event.get("durable") is True or event.get("event") in ("security_alert", "anomaly", "app_classified"):
             if await asyncio.to_thread(self._persist, event, session_id) is False:
                 return False
         return self._apply(event)
@@ -162,7 +163,7 @@ class DashboardState:
         ):
             return None
         kind = event.get("event")
-        counters = ("total_packets", "total_bytes", "blocked_total", "scan_alerts",
+        counters = ("telemetry_rejected", "telemetry_completed", "telemetry_staging_depth", "total_packets", "total_bytes", "blocked_total", "scan_alerts",
                     "syn_flood_alerts", "dns_tunnel_alerts", "malicious_domain_blocks",
                     "vpn_detections", "vpn_blocks")
         if kind == "stats" or ("total_packets" in event and "total_bytes" in event):
@@ -205,6 +206,20 @@ class DashboardState:
             return cursor.rowcount == 1
 
         kind = event.get("event")
+        if event.get("durable") is True and kind not in ("anomaly", "security_alert", "app_classified"):
+            if "delivery_id" not in event:
+                return False
+            conn = db_manager.get_db_connection()
+            try:
+                cursor = conn.cursor()
+                if not first_delivery(cursor):
+                    return False
+                cursor.execute("INSERT INTO telemetry_snapshots(delivery_id,payload) VALUES (?,?)",
+                               (event["delivery_id"], json.dumps(event)))
+                conn.commit()
+            finally:
+                conn.close()
+
         if kind in ("anomaly", "security_alert"):
             conn = db_manager.get_db_connection()
             try:
@@ -272,6 +287,7 @@ class DashboardState:
         # Keep all ring buffer and counter mutations on the calling event loop.
         # Consume engine's aggregate byte statistics if provided (§4.3)
         if kind == "stats" or ("total_packets" in event and "total_bytes" in event):
+            self.telemetry = {key: event[key] for key in ("telemetry_rejected", "telemetry_completed", "telemetry_staging_depth") if key in event}
             if "total_packets" in event:
                 self.total_packets = int(event["total_packets"])
             if "total_bytes" in event:
@@ -381,6 +397,7 @@ class DashboardState:
             "total_bytes": self.total_bytes,
             "throughput_bps": round(self.throughput_bps, 2),
             "app_breakdown": dict(self.app_breakdown),
+            **self.telemetry,
             "blocked_total": self.blocked_total,
             "blocked_reasons": dict(self.blocked_reasons),
             "scan_alerts": self.scan_alerts,
@@ -755,6 +772,10 @@ class ConnectionManager:
 
     async def send(self, ws: WebSocket, data: dict) -> bool:
         try:
+            if isinstance(ws, WebSocket) and _protected_dashboard(ws) and not _reader_authenticated(ws):
+                self.disconnect(ws)
+                await asyncio.wait_for(ws.close(code=1008), self._send_timeout)
+                return False
             await asyncio.wait_for(ws.send_json(data), self._send_timeout)
             return True
         except Exception:
@@ -834,8 +855,29 @@ def _protected_dashboard(scope) -> bool:
         return True
 
 
+def _credential(role: str) -> str:
+    """Resolve a deployment-mounted credential at the point of authorization."""
+    path = os.getenv("DASH_CREDENTIAL_FILE")
+    if path is None:
+        return os.getenv("DASH_READER_PASSWORD" if role == "reader" else "DASH_API_TOKEN", "")
+    try:
+        with open(path, "rb") as stream:
+            raw = stream.read(16385)
+        if len(raw) > 16384:
+            return ""
+        record = json.loads(raw)[role]
+        value = record["secret"]
+        expiry = record["expires_at"]
+        if (not isinstance(value, str) or type(expiry) not in (int, float)
+                or not math.isfinite(expiry) or expiry <= time.time() or record.get("revoked", False)):
+            return ""
+        return value
+    except (OSError, ValueError, TypeError, KeyError, OverflowError):
+        return ""
+
+
 def _reader_authenticated(scope) -> bool:
-    password = os.getenv("DASH_READER_PASSWORD", "")
+    password = _credential("reader")
     scheme, _, value = scope.headers.get("authorization", "").partition(" ")
     if not password or scheme.lower() != "basic":
         return False
@@ -846,17 +888,71 @@ def _reader_authenticated(scope) -> bool:
     return secrets.compare_digest(credentials, b"reader:" + password.encode())
 
 
-@app.middleware("http")
-async def security_headers(request, call_next):
-    if _protected_dashboard(request) and not _reader_authenticated(request):
-        response = Response(status_code=401, headers={"WWW-Authenticate": 'Basic realm="Packet Analyzer"'})
-    else:
-        response = await call_next(request)
-    response.headers["X-Content-Type-Options"] = "nosniff"
-    response.headers["Referrer-Policy"] = "no-referrer"
-    response.headers["X-Frame-Options"] = "DENY"
-    response.headers["Content-Security-Policy"] = "frame-ancestors 'none'; object-src 'none'; base-uri 'self'"
-    return response
+class DashboardHTTPPolicy:
+    headers = {
+        "x-content-type-options": "nosniff",
+        "referrer-policy": "no-referrer",
+        "x-frame-options": "DENY",
+        "content-security-policy": "frame-ancestors 'none'; object-src 'none'; base-uri 'self'",
+    }
+
+    def __init__(self, app, rate=None, max_body=1 << 20):
+        self.app = app
+        self.rate = int(os.getenv("DASH_HTTP_RATE", "1200")) if rate is None else rate
+        if self.rate < 1:
+            raise ValueError("DASH_HTTP_RATE must be positive")
+        self.max_body = max_body
+        self.tokens = float(self.rate)
+        self.updated = time.monotonic()
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        request = Request(scope)
+        async def send_headers(message):
+            if message["type"] == "http.response.start":
+                from starlette.datastructures import MutableHeaders
+                MutableHeaders(scope=message).update(self.headers)
+            await send(message)
+
+        now = time.monotonic()
+        self.tokens = min(self.rate, self.tokens + (now-self.updated)*self.rate)
+        self.updated = now
+        if self.tokens < 1:
+            return await Response(status_code=429, headers={"Retry-After": "1"})(scope, receive, send_headers)
+        self.tokens -= 1
+        if _protected_dashboard(request) and not _reader_authenticated(request):
+            return await Response(status_code=401, headers={"WWW-Authenticate": 'Basic realm="Packet Analyzer"'})(scope, receive, send_headers)
+        length = request.headers.get("content-length")
+        if length is not None and (not length.isascii() or not length.isdigit() or len(length) > 16):
+            return await Response(status_code=400)(scope, receive, send_headers)
+        if length and int(length) > self.max_body:
+            return await Response(status_code=413)(scope, receive, send_headers)
+        if request.method in {"POST", "PATCH", "PUT", "DELETE"} or "transfer-encoding" in request.headers or (length and int(length)):
+            body = bytearray()
+            while True:
+                message = await receive()
+                if message["type"] == "http.disconnect":
+                    return
+                chunk = message.get("body", b"")
+                if len(body) + len(chunk) > self.max_body:
+                    return await Response(status_code=413)(scope, receive, send_headers)
+                body.extend(chunk)
+                if not message.get("more_body"):
+                    break
+            original_receive = receive
+            available = True
+            async def replay():
+                nonlocal available
+                if available:
+                    available = False
+                    return {"type": "http.request", "body": bytes(body), "more_body": False}
+                return await original_receive()
+            receive = replay
+        await self.app(scope, receive, send_headers)
+
+
+app.add_middleware(DashboardHTTPPolicy)
 
 _cors_origins = [o.strip() for o in os.getenv("DASH_CORS_ORIGINS", "http://127.0.0.1:8000,http://localhost:8000,http://127.0.0.1:5173,http://localhost:5173").split(",") if o.strip()]
 app.add_middleware(
@@ -930,7 +1026,7 @@ DISALLOWED_VALUE_RE = re.compile(r"[|&;$`<>'\"\\]")
 
 
 def _require_rule_auth(request: Request) -> None:
-    token = os.getenv("DASH_API_TOKEN", "").strip()
+    token = _credential("operator").strip()
     if not token:
         raise HTTPException(status_code=503, detail="Configure DASH_API_TOKEN to manage rules")
     provided = request.headers.get("x-api-token", "").strip()

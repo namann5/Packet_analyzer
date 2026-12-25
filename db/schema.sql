@@ -94,3 +94,8 @@ CREATE INDEX IF NOT EXISTS idx_blocked_created ON blocked_flows(created_at);
 CREATE TABLE IF NOT EXISTS telemetry_receipts (
     delivery_id TEXT PRIMARY KEY NOT NULL
 ) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS telemetry_snapshots (
+    delivery_id TEXT PRIMARY KEY REFERENCES telemetry_receipts(delivery_id),
+    payload TEXT NOT NULL
+) WITHOUT ROWID;

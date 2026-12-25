@@ -2,6 +2,8 @@
 #define DPI_IPC_EMITTER_H
 
 #include "types.h"
+#include "telemetry_outbox.h"
+#include <memory>
 #include "thread_safe_queue.h"
 #include <string>
 #include <mutex>
@@ -23,6 +25,8 @@ public:
 
     // Enqueue a pre-formatted JSON string (non-blocking for fast-path, drops if queue full)
     bool sendRawJson(const std::string& json_str);
+
+    bool offerRawJson(const std::string& json_str);
 
     // JSON string escaping helper
     static std::string escapeJSONString(const std::string& input);
@@ -58,6 +62,11 @@ private:
     ThreadSafeQueue<std::string> queue_{10000};
     std::thread sender_thread_;
 
+    std::unique_ptr<TelemetryOutbox> outbox_;
+    std::thread spool_writer_;
+    std::atomic<bool> endpoint_ready_{false};
+    std::string prepareFrame(const std::string& json_str);
+    void persistOffers();
     void senderLoop();
     bool internalSend(const std::string& line);
     bool internalConnect();

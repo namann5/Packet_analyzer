@@ -30,7 +30,7 @@ engine_sources = files(
   'src/blocklist.cpp',
   'src/vpn_detector.cpp',
   'src/events.cpp',
-  'src/ipc_emitter.cpp',
+  'src/ipc_emitter.cpp', 'src/telemetry_outbox.cpp',
 )
 
 extra_deps = []
@@ -156,8 +156,8 @@ dpi_cli = executable(
 # Track B Unit & Integration test binary (only built when tests are enabled)
 # ---------------------------------------------------------------------------
 if get_option('tests')
-  executable('qa_ipc_sender', files('tests/ipc_fixture_sender.cpp', 'src/ipc_emitter.cpp', 'src/types.cpp'),
-             dependencies: [thread_dep] + extra_deps, include_directories: include_directories('include'),
+  executable('qa_ipc_sender', files('tests/ipc_fixture_sender.cpp', 'src/ipc_emitter.cpp', 'src/telemetry_outbox.cpp', 'src/types.cpp') + sqlite_sources,
+             dependencies: [thread_dep] + extra_deps, include_directories: [include_directories('include')] + sqlite_include_dirs,
              cpp_args: ['-DDPI_QA_IPC_WITNESS'])
   test_track_b = executable(
     'test_track_b',
@@ -167,12 +167,12 @@ if get_option('tests')
       'src/blocklist.cpp',
       'src/vpn_detector.cpp',
       'src/events.cpp',
-      'src/ipc_emitter.cpp',
+      'src/ipc_emitter.cpp', 'src/telemetry_outbox.cpp',
       'src/types.cpp',
       'src/packet_parser.cpp',
-    ),
+    ) + sqlite_sources,
     dependencies: [thread_dep] + extra_deps + win_deps,
-    include_directories: include_directories('include'),
+    include_directories: [include_directories('include')] + sqlite_include_dirs,
   )
 endif
 
