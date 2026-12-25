@@ -2,6 +2,8 @@
 
 #include <cstdint>
 #include <mutex>
+#include <chrono>
+#include <condition_variable>
 #include <string>
 #include <vector>
 
@@ -15,11 +17,13 @@ public:
     TelemetryOutbox(const TelemetryOutbox&) = delete;
     TelemetryOutbox& operator=(const TelemetryOutbox&) = delete;
     bool append(const std::vector<std::string>& events);
-    bool oldest(std::int64_t& id, std::string& event);
+    bool oldest(std::int64_t& id, std::vector<std::string>& events);
     bool acknowledge(std::int64_t id);
+    bool waitUntilEmpty(std::chrono::milliseconds budget);
 private:
     sqlite3* db_{nullptr};
     unsigned retained_{0};
     std::mutex mutex_;
+    std::condition_variable changed_;
 };
 }

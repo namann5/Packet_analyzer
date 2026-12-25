@@ -80,7 +80,10 @@ async def verify(binary, root, fault):
                     expected = [json.loads(r[0]) for r in db.execute("SELECT frame FROM pending ORDER BY id")]
                     assert db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
                 assert [r["fixture_id"] for r in expected] == list(range(400,424))
-                assert len(records()) == (1 if fault == "after_commit" else 0)
+                if fault == "after_commit":
+                    assert failures and records() == failures == expected[:len(failures)]
+                else:
+                    assert records() == []
                 if fault == "before_send":
                     await listener.start_serving()
                 proc = await launch()
@@ -96,8 +99,6 @@ async def verify(binary, root, fault):
                 assert await asyncio.wait_for(proc.wait(), 5) == 0
                 assert expected == ack == records()
                 assert len({r["delivery_id"] for r in ack}) == 24
-                if failures:
-                    assert failures == expected[:1]
                 with closing(sqlite3.connect(spool)) as db:
                     assert db.execute("SELECT count(*) FROM pending").fetchone() == (0,)
                     assert [r[0] for r in db.execute("SELECT delivery_id FROM retired ORDER BY seq")] == [r["delivery_id"] for r in expected[-3:]]

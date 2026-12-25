@@ -46,17 +46,22 @@ bool TelemetryOutbox::append(const std::vector<std::string>& events) {
     sqlite3_exec(db_, "ROLLBACK", nullptr, nullptr, nullptr);
     return false;
 }
-bool TelemetryOutbox::oldest(std::int64_t& id, std::string& event) {
+bool TelemetryOutbox::oldest(std::int64_t& id, std::vector<std::string>& events) {
     std::lock_guard<std::mutex> guard(mutex_);
     Statement row;
-    if (sqlite3_prepare_v2(db_, "SELECT id,frame FROM pending ORDER BY id LIMIT 1", -1, &row.value, nullptr) != SQLITE_OK)
+    if (sqlite3_prepare_v2(db_, "SELECT id,frame FROM pending ORDER BY id LIMIT 64", -1, &row.value, nullptr) != SQLITE_OK)
         throw std::runtime_error("Telemetry outbox read failed");
-    int status = sqlite3_step(row.value);
-    if (status == SQLITE_DONE) return false;
-    if (status != SQLITE_ROW) throw std::runtime_error("Telemetry outbox read failed");
-    id = sqlite3_column_int64(row.value, 0);
-    event.assign(reinterpret_cast<const char*>(sqlite3_column_text(row.value, 1)), sqlite3_column_bytes(row.value, 1));
-    return true;
+    size_t bytes = 32;
+    int status;
+    while ((status = sqlite3_step(row.value)) == SQLITE_ROW) {
+        const int size = sqlite3_column_bytes(row.value, 1);
+        if (bytes + size + 1 > 65500 && !events.empty()) break;
+        events.emplace_back(reinterpret_cast<const char*>(sqlite3_column_text(row.value, 1)), size);
+        id = sqlite3_column_int64(row.value, 0);
+        bytes += size + 1;
+    }
+    if (status != SQLITE_ROW && status != SQLITE_DONE) throw std::runtime_error("Telemetry outbox read failed");
+    return !events.empty();
 }
 bool TelemetryOutbox::acknowledge(std::int64_t id) {
     std::lock_guard<std::mutex> guard(mutex_);
@@ -68,24 +73,40 @@ bool TelemetryOutbox::acknowledge(std::int64_t id) {
                            std::to_string(retained_-1) + ")";
         if (sqlite3_exec(db_, prune.c_str(), nullptr, nullptr, nullptr) == SQLITE_OK) {
             Statement archive;
-            if (sqlite3_prepare_v2(db_, "INSERT INTO retired(delivery_id) SELECT json_extract(frame,'$.delivery_id') FROM pending WHERE id=?", -1, &archive.value, nullptr) == SQLITE_OK) {
+            if (sqlite3_prepare_v2(db_, "INSERT INTO retired(delivery_id) SELECT json_extract(frame,'$.delivery_id') FROM pending WHERE id<=? ORDER BY id ASC", -1, &archive.value, nullptr) == SQLITE_OK) {
                 sqlite3_bind_int64(archive.value, 1, id);
                 sqlite3_step(archive.value);
             }
         }
     }
-    const bool removed = sqlite3_prepare_v2(db_, "DELETE FROM pending WHERE id=?", -1, &remove.value, nullptr) == SQLITE_OK
+    if (retained_) {
+        const auto trim = "DELETE FROM retired WHERE seq NOT IN (SELECT seq FROM retired ORDER BY seq DESC LIMIT " + std::to_string(retained_) + ")";
+        sqlite3_exec(db_, trim.c_str(), nullptr, nullptr, nullptr);
+    }
+    const bool removed = sqlite3_prepare_v2(db_, "DELETE FROM pending WHERE id<=?", -1, &remove.value, nullptr) == SQLITE_OK
         && sqlite3_bind_int64(remove.value, 1, id) == SQLITE_OK && sqlite3_step(remove.value) == SQLITE_DONE
-        && sqlite3_changes(db_) == 1;
-    if (removed && sqlite3_exec(db_, "COMMIT", nullptr, nullptr, nullptr) == SQLITE_OK) return true;
+        && sqlite3_changes(db_) > 0;
+    if (removed && sqlite3_exec(db_, "COMMIT", nullptr, nullptr, nullptr) == SQLITE_OK) {
+        changed_.notify_all();
+        return true;
+    }
     sqlite3_exec(db_, "ROLLBACK", nullptr, nullptr, nullptr);
     return false;
+}
+bool TelemetryOutbox::waitUntilEmpty(std::chrono::milliseconds budget) {
+    std::unique_lock<std::mutex> guard(mutex_);
+    return changed_.wait_for(guard, budget, [this] {
+        Statement probe;
+        return sqlite3_prepare_v2(db_, "SELECT 1 FROM pending LIMIT 1", -1, &probe.value, nullptr) == SQLITE_OK &&
+               sqlite3_step(probe.value) == SQLITE_DONE;
+    });
 }
 #else
 TelemetryOutbox::TelemetryOutbox(const std::string&, unsigned) { throw std::runtime_error("Telemetry outbox requires a SQLite build"); }
 TelemetryOutbox::~TelemetryOutbox() = default;
 bool TelemetryOutbox::append(const std::vector<std::string>&) { return false; }
-bool TelemetryOutbox::oldest(std::int64_t&, std::string&) { return false; }
+bool TelemetryOutbox::oldest(std::int64_t&, std::vector<std::string>&) { return false; }
 bool TelemetryOutbox::acknowledge(std::int64_t) { return false; }
+bool TelemetryOutbox::waitUntilEmpty(std::chrono::milliseconds) { return false; }
 #endif
 }

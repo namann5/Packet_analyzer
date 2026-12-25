@@ -1,5 +1,22 @@
 # Release gates, December 18, 2026
 
+## Phase II hosted verification
+
+Tested revision a9b5d5424998e79dda5666a936df146945bc5c29. [Hosted execution](https://github.com/namann5/Packet_analyzer/actions/runs/51762388473).
+
+| Gate | Baseline | Current | Target | Status | Evidence | Remaining risk |
+|---|---|---|---|---|---|---|
+| Durable IPC | Volatile accepted events | 24/24 unique IDs in each of three forced crashes | Exact identities after restart | Pass for durable admission | outbox-crashes.log | Precommit staging remains volatile |
+| Saturation | 5,999 rejected in burst | 4,144,439 rejected over hour | Sustain offered load | Fail | hour.jsonl | Incomplete monitoring under load |
+| END-01 | Interrupted local windows | 3,602.602 s, exit 0 | 60 continuous minutes | Pass | hour.exit and hour.jsonl | Tested workload only |
+| PERF | Three 200-client p95 misses | Two p95 misses | p95 <50 ms and p99 <200 ms | Fail | phase2-load-*.jsonl | High concurrency |
+| Coverage | Targets unmet | Targets unmet | Python 85/75, native 80/70 | Fail | Local JSON and hosted gcovr | Untested branches |
+| Dependency audit | Baseline passed | Pillow finding | Clean audit | Fail | Dashboard job | Published fix unverified |
+| Live capture | Earlier namespace pass | Verifier decoding error | Complete packet and session assertions | Fail | Live capture job | Corrected harness requires a new run |
+
+Provisional 82/100 versus the formal 79 baseline. Functional correctness 23/25 for verified classification and identity recovery; security 17/20 for access controls with an open dependency finding; performance 9/15 for improved latency with repeated misses; reliability 9/10 for crash recovery and endurance with substantial rejections; UI 7/10 for browser automation with manual accessibility open; code quality 9/10 for sanitizer-backed exercised paths; coverage 4/5 for measured shortfalls; deployment 4/5 for passing rollback and an open capture gate. Local development GO, isolated demonstration CONDITIONAL GO, internal beta and production NO-GO.
+
+
 ## Mission 90 candidate
 
 IPC saturation fixture passed exact identity equality with 10,144 accepted, acknowledged and stored events; 5,999 rejected at enqueue. Producer termination, continuous endurance and active dashboard restart remain open. DET-02 passed 50 synthetic replays. REC-02 passed the abrupt-engine test. Working tree on remediation/mission-90-dec24, based on d87db39. See [remediation register](REMEDIATION_PROGRESS.md).

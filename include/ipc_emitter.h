@@ -68,7 +68,7 @@ private:
     std::string prepareFrame(const std::string& json_str);
     void persistOffers();
     void senderLoop();
-    bool internalSend(const std::string& line);
+    bool internalSend(const std::string& line, bool batch);
     bool internalConnect();
     void closeSocket();
     // Assumes socket_mutex_ is already held by the caller.

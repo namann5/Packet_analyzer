@@ -90,3 +90,24 @@ def test_receipt_is_atomic_and_idempotent(tmp_path, monkeypatch):
         for table in ("flows", "blocked_flows", "telemetry_receipts"):
             assert db.execute("SELECT count(*) FROM " + table).fetchone()[0] == 1
         assert db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+
+def test_durable_batch_rolls_back_earlier_rows_and_accepts_retry(tmp_path, monkeypatch):
+    monkeypatch.setattr(db_manager, "DB_PATH", tmp_path / "batch.sqlite")
+    db_manager.init_db()
+    first = {"event": "stats", "delivery_id": "a" * 32 + ":1", "durable": True}
+    second = {"event": "app_classified", "delivery_id": "a" * 32 + ":2", "durable": True, "app": "qa"}
+    with closing(db_manager.get_db_connection()) as db:
+        db.execute("CREATE TRIGGER fail_flow BEFORE INSERT ON flows BEGIN SELECT RAISE(ABORT,'fixture'); END")
+        try:
+            server.DashboardState._persist_batch([first, second], 1)
+        except sqlite3.IntegrityError:
+            pass
+        else:
+            raise AssertionError("The second row should have failed")
+        for table in ("telemetry_receipts", "telemetry_snapshots", "flows"):
+            assert db.execute("SELECT count(*) FROM " + table).fetchone()[0] == 0
+        db.execute("DROP TRIGGER fail_flow")
+        assert server.DashboardState._persist_batch([first, second], 1) == [True, True]
+        assert server.DashboardState._persist_batch([first, second], 1) == [False, False]
+        assert db.execute("SELECT count(*) FROM flows").fetchone()[0] == 1
+        assert db.execute("SELECT count(*) FROM telemetry_snapshots").fetchone()[0] == 1

@@ -1,5 +1,12 @@
 # Security audit
 
+## Phase II hosted verification
+
+Tested revision a9b5d5424998e79dda5666a936df146945bc5c29. [Hosted execution](https://github.com/namann5/Packet_analyzer/actions/runs/51762388473).
+
+Dashboard pytest completed. The mandatory dependency audit failed for Pillow 13.0.0, CVE-2026-137940. Its report listed no fixed version. The latest published version seen in the package-index check was 13.0.0. Credential-file expiry, rotation and live-reader invalidation passed isolated tests. Production credential distribution still requires deployment evidence.
+
+
 ## Mission 90 candidate
 
 A keyed listener receipt binds to the verified frame tag. Sender retries the same identity across authenticated connections. Operational rotation, expiration and active revocation gates remain open. Working tree on remediation/mission-90-dec24, based on d87db39. See [remediation register](REMEDIATION_PROGRESS.md).

@@ -195,92 +195,81 @@ class DashboardState:
         return event
 
     @staticmethod
-    def _persist(event: dict, db_session_id: int) -> bool | None:
-        def first_delivery(cursor):
-            if "delivery_id" not in event:
-                return True
+    def _insert_event(cursor, event, db_session_id):
+        if "delivery_id" in event:
             cursor.execute(
                 "INSERT INTO telemetry_receipts(delivery_id) VALUES (?) ON CONFLICT(delivery_id) DO NOTHING",
                 (event["delivery_id"],),
             )
-            return cursor.rowcount == 1
-
-        kind = event.get("event")
-        if event.get("durable") is True and kind not in ("anomaly", "security_alert", "app_classified"):
-            if "delivery_id" not in event:
+            if not cursor.rowcount:
                 return False
-            conn = db_manager.get_db_connection()
-            try:
-                cursor = conn.cursor()
-                if not first_delivery(cursor):
-                    return False
-                cursor.execute("INSERT INTO telemetry_snapshots(delivery_id,payload) VALUES (?,?)",
-                               (event["delivery_id"], json.dumps(event)))
-                conn.commit()
-            finally:
-                conn.close()
-
+        kind = event.get("event")
         if kind in ("anomaly", "security_alert"):
-            conn = db_manager.get_db_connection()
+            detail = event.get("detail", {})
+            if isinstance(detail, str):
+                src_ip = event.get("five_tuple", {}).get("src_ip", "")
+            else:
+                src_ip = detail.get("src_ip", event.get("five_tuple", {}).get("src_ip", ""))
+            cursor.execute(
+                "INSERT INTO security_events (session_id, type, src_ip, severity, details_json) VALUES (?, ?, ?, ?, ?)",
+                (
+                    db_session_id,
+                    str(event.get("type") or event.get("alert_type") or "UNKNOWN"),
+                    str(src_ip),
+                    "INFO",
+                    json.dumps(event),
+                ),
+            )
+        elif kind == "app_classified":
+            tuple_data = event.get("five_tuple", {})
+            bval = event.get("bytes", DEFAULT_PACKET_BYTES)
             try:
-                cursor = conn.cursor()
-                if not first_delivery(cursor):
-                    return False
-                detail = event.get("detail", {})
-                if isinstance(detail, str):
-                    src_ip = event.get("five_tuple", {}).get("src_ip", "")
-                else:
-                    src_ip = detail.get("src_ip", event.get("five_tuple", {}).get("src_ip", ""))
+                bval = int(bval)
+            except Exception:
+                bval = DEFAULT_PACKET_BYTES
+            cursor.execute(
+                "INSERT INTO flows (session_id, src_ip, dst_ip, src_port, dst_port, protocol, app, bytes, packets, blocked) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    db_session_id,
+                    str(tuple_data.get("src_ip", "")),
+                    str(tuple_data.get("dst_ip", "")),
+                    int(tuple_data.get("src_port", 0) or 0),
+                    int(tuple_data.get("dst_port", 0) or 0),
+                    str(tuple_data.get("proto", "")),
+                    str(event.get("app", "")),
+                    bval,
+                    1,
+                    int(bool(event.get("blocked", False))),
+                ),
+            )
+            flow_id = cursor.lastrowid
+            if event.get("blocked"):
                 cursor.execute(
-                    "INSERT INTO security_events (session_id, type, src_ip, severity, details_json) VALUES (?, ?, ?, ?, ?)",
-                    (
-                        db_session_id,
-                        str(event.get("type") or event.get("alert_type") or "UNKNOWN"),
-                        str(src_ip),
-                        "INFO",
-                        json.dumps(event),
-                    ),
+                    "INSERT INTO blocked_flows (flow_id, reason) VALUES (?, ?)",
+                    (flow_id, str(event.get("reason", "OTHER"))),
                 )
-                conn.commit()
-            finally:
-                conn.close()
+        elif event.get("durable") is True:
+            cursor.execute("INSERT INTO telemetry_snapshots(delivery_id,payload) VALUES (?,?)",
+                           (event["delivery_id"], json.dumps(event)))
+        return True
 
-        if kind == "app_classified":
-            conn = db_manager.get_db_connection()
-            try:
+    @staticmethod
+    def _persist_batch(events, session_id):
+        conn = db_manager.get_db_connection()
+        try:
+            with conn:
                 cursor = conn.cursor()
-                if not first_delivery(cursor):
-                    return False
-                tuple_data = event.get("five_tuple", {})
-                bval = event.get("bytes", DEFAULT_PACKET_BYTES)
-                try:
-                    bval = int(bval)
-                except Exception:
-                    bval = DEFAULT_PACKET_BYTES
-                cursor.execute(
-                    "INSERT INTO flows (session_id, src_ip, dst_ip, src_port, dst_port, protocol, app, bytes, packets, blocked) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    (
-                        db_session_id,
-                        str(tuple_data.get("src_ip", "")),
-                        str(tuple_data.get("dst_ip", "")),
-                        int(tuple_data.get("src_port", 0) or 0),
-                        int(tuple_data.get("dst_port", 0) or 0),
-                        str(tuple_data.get("proto", "")),
-                        str(event.get("app", "")),
-                        bval,
-                        1,
-                        int(bool(event.get("blocked", False))),
-                    ),
-                )
-                flow_id = cursor.lastrowid
-                if event.get("blocked"):
-                    cursor.execute(
-                        "INSERT INTO blocked_flows (flow_id, reason) VALUES (?, ?)",
-                        (flow_id, str(event.get("reason", "OTHER"))),
-                    )
-                conn.commit()
-            finally:
-                conn.close()
+                return [DashboardState._insert_event(cursor, event, session_id) for event in events]
+        finally:
+            conn.close()
+
+    @staticmethod
+    def _persist(event, db_session_id):
+        if event.get("durable") is True and not event.get("delivery_id"):
+            return False
+        if event.get("durable") is True or event.get("event") in ("anomaly", "security_alert", "app_classified"):
+            return DashboardState._persist_batch([event], db_session_id)[0]
+        return True
 
     def _apply(self, event: dict) -> bool:
         kind = event.get("event")
@@ -582,8 +571,8 @@ async def handle_engine_connection(reader: asyncio.StreamReader, writer: asyncio
 
     last_tag = b""
 
-    async def acknowledge():
-        receipt = hmac.digest(key, b"receipt-v1:" + last_tag, "sha256").hex().encode()
+    async def acknowledge(batch=False):
+        receipt = hmac.digest(key, (b"batch-receipt-v1:" if batch else b"receipt-v1:") + last_tag, "sha256").hex().encode()
         writer.write(receipt + b"\n")
         await asyncio.wait_for(writer.drain(), timeout=3)
 
@@ -648,23 +637,36 @@ async def _consume_engine_frames(read, writer, first=b"", acknowledge=None) -> N
                     try:
                         event = json.loads(line)
                         if isinstance(event, dict):
-                            accepted = await state.ingest_async(event, session_id)
-                            if acknowledge and event.get("delivery_ack") is True:
-                                if accepted is None or not event.get("delivery_id"):
+                            if "delivery_batch" in event:
+                                items = event["delivery_batch"]
+                                if not acknowledge or not isinstance(items, list) or not 1 <= len(items) <= 64:
                                     return
-                                await acknowledge()
-                            if accepted and event.get("event") == "stats":
-                                packets = event.get("total_packets", packets)
-                                dropped = event.get("blocked_total", dropped)
-                            elif accepted and event.get("event") == "app_classified":
-                                packets += 1
-                                dropped += bool(event.get("blocked"))
-                            if accepted and manager._clients and event.get("event") in (
-                                "anomaly",
-                                "app_classified",
-                                "security_alert",
-                            ):
-                                await manager.broadcast(event)
+                                events = [state._prepare(item) for item in items]
+                                if any(not item or item.get("durable") is not True or not item.get("delivery_id") for item in events):
+                                    return
+                                inserted = await asyncio.to_thread(state._persist_batch, events, session_id)
+                                outcomes = [state._apply(item) if fresh else False for item, fresh in zip(events, inserted)]
+                                await acknowledge(batch=True)
+                            else:
+                                accepted = await state.ingest_async(event, session_id)
+                                if acknowledge and event.get("delivery_ack") is True:
+                                    if accepted is None or not event.get("delivery_id"):
+                                        return
+                                    await acknowledge()
+                                events, outcomes = [event], [accepted]
+                            for event, accepted in zip(events, outcomes):
+                                if accepted and event.get("event") == "stats":
+                                    packets = event.get("total_packets", packets)
+                                    dropped = event.get("blocked_total", dropped)
+                                elif accepted and event.get("event") == "app_classified":
+                                    packets += 1
+                                    dropped += bool(event.get("blocked"))
+                                if accepted and manager._clients and event.get("event") in (
+                                    "anomaly",
+                                    "app_classified",
+                                    "security_alert",
+                                ):
+                                    await manager.broadcast(event)
                     except (ValueError, UnicodeDecodeError, RecursionError):
                         pass
     except (OSError, asyncio.IncompleteReadError):

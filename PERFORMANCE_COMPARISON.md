@@ -1,5 +1,12 @@
 # Performance comparison
 
+## Phase II hosted verification
+
+Tested revision a9b5d5424998e79dda5666a936df146945bc5c29. [Hosted execution](https://github.com/namann5/Packet_analyzer/actions/runs/51762388473).
+
+At 200 independent clients, the three p95/p99 pairs were 42.5/55.7, 58.0/90.7 and 52.6/72.7 ms. Baseline p95 ranged from 78.4 to 101.3 ms. Two repetitions missed p95 <50 ms. All met p99 <200 ms.
+
+
 ## Mission 90 candidate
 
 The receipt protocol waits for ingestion per event. Its end-to-end performance cost and high-load API targets remain open pending comparable complete measurements. Working tree on remediation/mission-90-dec24, based on d87db39. See [remediation register](REMEDIATION_PROGRESS.md).

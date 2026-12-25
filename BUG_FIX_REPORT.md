@@ -1,5 +1,12 @@
 # Packet Analyzer defect verification
 
+## Phase II hosted verification
+
+Tested revision a9b5d5424998e79dda5666a936df146945bc5c29. [Hosted execution](https://github.com/namann5/Packet_analyzer/actions/runs/51762388473).
+
+14 of 16 jobs passed. Three browser engines, six platform/build configurations, sanitizer jobs and Windows clean-host rollback passed. Live capture failed when the verifier decoded mixed native output as UTF-8. Commit 10365e1 separates stream capture and parses ASCII decision and counter fields as bytes. Its hosted execution must be verified separately.
+
+
 ## Mission 90 candidate
 
 DET-02 and REC-02 passed their local regressions. IPC-01 now verifies durable receipts for flow and alert events while a keyed producer remains alive. Crash durability remains open. Working tree on remediation/mission-90-dec24, based on d87db39. See [remediation register](REMEDIATION_PROGRESS.md).

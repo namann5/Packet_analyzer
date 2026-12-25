@@ -1,5 +1,12 @@
 # Test coverage and reproduction
 
+## Phase II hosted verification
+
+Tested revision a9b5d5424998e79dda5666a936df146945bc5c29. [Hosted execution](https://github.com/namann5/Packet_analyzer/actions/runs/51762388473).
+
+Local Python: 90 passing cases, 79.18% statement coverage and 65.68% branch coverage. Local Meson: 9/9. Hosted GCC: 3,128/4,583 lines and 3,136/8,197 branches. All four coverage thresholds remain unmet. Build artifacts include phase2-coverage.json and p2-hosted/native-coverage/native-coverage.json under build-final.
+
+
 ## Mission 90 candidate
 
 87 Python cases passed with 79.17% statements and 65.60% branches; see build-final/mission90-py.json and mission90-junit.xml. Candidate native coverage remains unverified. Working tree on remediation/mission-90-dec24, based on d87db39. See [remediation register](REMEDIATION_PROGRESS.md).

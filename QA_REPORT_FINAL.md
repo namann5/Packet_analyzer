@@ -1,5 +1,16 @@
 # Packet Analyzer remediation assessment
 
+## Phase II hosted verification
+
+Tested revision a9b5d5424998e79dda5666a936df146945bc5c29. [Hosted execution](https://github.com/namann5/Packet_analyzer/actions/runs/51762388473).
+
+The hosted Ubuntu run completed 3,602.602 continuous seconds with exit 0. It accounted for 23,947,000 packets (18,972,866 forwarded and 4,974,134 blocked). Final drain stored all 65,569 durably accepted events with zero pending and SQLite integrity ok. The 4 MiB outbox rejected 4,144,439 offers before acceptance. All three producer crash tests recovered 24/24 distinct IDs.
+
+14 of 16 jobs passed. Three browser engines, six platform/build configurations, sanitizer jobs and Windows clean-host rollback passed. Live capture failed when the verifier decoded mixed native output as UTF-8. Commit 10365e1 separates stream capture and parses ASCII decision and counter fields as bytes. Its hosted execution must be verified separately.
+
+Provisional 82/100 versus the formal 79 baseline. Functional correctness 23/25 for verified classification and identity recovery; security 17/20 for access controls with an open dependency finding; performance 9/15 for improved latency with repeated misses; reliability 9/10 for crash recovery and endurance with substantial rejections; UI 7/10 for browser automation with manual accessibility open; code quality 9/10 for sanitizer-backed exercised paths; coverage 4/5 for measured shortfalls; deployment 4/5 for passing rollback and an open capture gate. Local development GO, isolated demonstration CONDITIONAL GO, internal beta and production NO-GO.
+
+
 ## Mission 90 candidate
 
 Local release build and nine Meson targets passed. The Python suite passed 87 cases. Production and internal beta remain NO-GO. Last fully assessed score 79/100. Working tree on remediation/mission-90-dec24, based on d87db39. See [remediation register](REMEDIATION_PROGRESS.md).

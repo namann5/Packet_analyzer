@@ -118,9 +118,15 @@ IPCEmitter::IPCEmitter() : auth_key_(PortableNet::getEnv("DPI_IPC_KEY")),
 }
 
 IPCEmitter::~IPCEmitter() {
-    running_ = false;
     queue_.shutdown();
-    if (spool_writer_.joinable()) spool_writer_.join();
+    if (spool_writer_.joinable()) {
+        spool_writer_.join();
+        // Capture is already stopped. Allow one SQLite busy-timeout interval
+        // to retire committed rows, then leave any remainder for restart.
+        if (!outbox_->waitUntilEmpty(std::chrono::seconds(5)))
+            std::clog << "[ipc] shutdown deadline reached; retaining pending rows\n";
+    }
+    running_ = false;
     closeSocket();
     if (sender_thread_.joinable()) {
         sender_thread_.join();
@@ -302,7 +308,7 @@ bool IPCEmitter::internalConnect() {
     return true;
 }
 
-bool IPCEmitter::internalSend(const std::string& line) {
+bool IPCEmitter::internalSend(const std::string& line, bool batch) {
     std::lock_guard<std::mutex> lock(socket_mutex_);
     if (!connected_) return false;
     std::string signed_frame;
@@ -337,7 +343,7 @@ bool IPCEmitter::internalSend(const std::string& line) {
 
     if (total_sent != frame.size()) return false;
     if (auth_key_.empty()) return true;
-    const auto proof = signFrame(auth_key_, "receipt-v1:" + signed_frame.substr(0, 64));
+    const auto proof = signFrame(auth_key_, (batch ? "batch-receipt-v1:" : "receipt-v1:") + signed_frame.substr(0, 64));
     if (proof.size() != 64) return false;
     std::string ack(65, '\0');
     size_t received = 0;
@@ -358,13 +364,20 @@ bool IPCEmitter::internalSend(const std::string& line) {
 void IPCEmitter::senderLoop() {
     while (running_) {
         std::string line;
+        std::vector<std::string> frames;
         std::int64_t row = 0;
         if (outbox_) {
             try {
-                if (!endpoint_ready_ || !outbox_->oldest(row, line)) {
+                if (!endpoint_ready_ || !outbox_->oldest(row, frames)) {
                     std::this_thread::sleep_for(std::chrono::milliseconds(20));
                     continue;
                 }
+                line = "{\"delivery_batch\":[";
+                for (size_t i = 0; i < frames.size(); ++i) {
+                    if (i) line += ',';
+                    line += frames[i];
+                }
+                line += "]}";
             } catch (const std::runtime_error& error) {
                 std::clog << error.what() << '\n';
                 std::this_thread::sleep_for(std::chrono::seconds(1));
@@ -378,15 +391,17 @@ void IPCEmitter::senderLoop() {
         line += '\n';
         // Keep the head item across reconnection. Producers continue using bounded tryPush.
         while (running_) {
-            if (internalConnect() && internalSend(line)) {
+            if (internalConnect() && internalSend(line, bool(outbox_))) {
                 if (outbox_ && !outbox_->acknowledge(row)) {
                     std::clog << "[ipc] failed to retire committed outbox event\n";
                     std::this_thread::sleep_for(std::chrono::milliseconds(100));
                     continue;
                 }
-                ++written_;
+                written_ += outbox_ ? frames.size() : 1;
 #ifdef DPI_QA_IPC_WITNESS
-                std::clog << line;
+                if (outbox_) {
+                    for (const auto& frame : frames) std::clog << frame << '\n';
+                } else std::clog << line;
 #endif
                 break;
             }
@@ -406,8 +421,8 @@ std::string IPCEmitter::prepareFrame(const std::string& json_str) {
         }
         const auto id = producer_id_ + ":" + std::to_string(sequence_.fetch_add(1));
         const auto next = line.find_first_not_of(" \r\n\t", start + 1);
-        const std::string mode = outbox_ ? "\"durable\":true," : "";
-        line.insert(start + 1, mode + "\"delivery_ack\":true,\"delivery_id\":\"" + id + "\"" +
+        const std::string mode = outbox_ ? "\"durable\":true," : "\"delivery_ack\":true,";
+        line.insert(start + 1, mode + "\"delivery_id\":\"" + id + "\"" +
                     (next != std::string::npos && line[next] == '}' ? "" : ","));
     }
     return line;

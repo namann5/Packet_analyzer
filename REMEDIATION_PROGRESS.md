@@ -1,5 +1,16 @@
 # Local remediation register
 
+## Phase II hosted verification
+
+Tested revision a9b5d5424998e79dda5666a936df146945bc5c29. [Hosted execution](https://github.com/namann5/Packet_analyzer/actions/runs/51762388473).
+
+The hosted Ubuntu run completed 3,602.602 continuous seconds with exit 0. It accounted for 23,947,000 packets (18,972,866 forwarded and 4,974,134 blocked). Final drain stored all 65,569 durably accepted events with zero pending and SQLite integrity ok. The 4 MiB outbox rejected 4,144,439 offers before acceptance. All three producer crash tests recovered 24/24 distinct IDs.
+
+At 200 independent clients, the three p95/p99 pairs were 42.5/55.7, 58.0/90.7 and 52.6/72.7 ms. Baseline p95 ranged from 78.4 to 101.3 ms. Two repetitions missed p95 <50 ms. All met p99 <200 ms.
+
+14 of 16 jobs passed. Three browser engines, six platform/build configurations, sanitizer jobs and Windows clean-host rollback passed. Live capture failed when the verifier decoded mixed native output as UTF-8. Commit 10365e1 separates stream capture and parses ASCII decision and counter fields as bytes. Its hosted execution must be verified separately.
+
+
 Candidate is the working tree on remediation/mission-90-dec24 based on d87db39. Baseline assessment was 79/100. All candidate evidence below is local Windows x64 evidence. The 15 hosted jobs in the baseline report exercised another tree.
 
 | Gate | Severity | Cause | Change and observation | Remaining condition |

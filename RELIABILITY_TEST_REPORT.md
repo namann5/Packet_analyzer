@@ -1,5 +1,12 @@
 # Reliability test report
 
+## Phase II hosted verification
+
+Tested revision a9b5d5424998e79dda5666a936df146945bc5c29. [Hosted execution](https://github.com/namann5/Packet_analyzer/actions/runs/51762388473).
+
+The hosted Ubuntu run completed 3,602.602 continuous seconds with exit 0. It accounted for 23,947,000 packets (18,972,866 forwarded and 4,974,134 blocked). Final drain stored all 65,569 durably accepted events with zero pending and SQLite integrity ok. The 4 MiB outbox rejected 4,144,439 offers before acceptance. All three producer crash tests recovered 24/24 distinct IDs.
+
+
 ## Mission 90 candidate
 
 The strengthened native test required accepted == acknowledged == stored in sequence. All 10,144 accepted events reached SQLite once. Tail marker arrived. See build-final/mission90-accepted-ids.log. Normal engine exit still reports incomplete deliveries. Dashboard restart trials reproduced failure. Endurance has experienced a 108.906 s gap and reset its observation window. Working tree on remediation/mission-90-dec24, based on d87db39. See [remediation register](REMEDIATION_PROGRESS.md).
