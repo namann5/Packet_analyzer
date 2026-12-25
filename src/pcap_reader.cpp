@@ -15,6 +15,7 @@ PcapReader::~PcapReader() {
 bool PcapReader::open(const std::string& filename) {
     // Close any previously opened file
     close();
+    read_failed_ = false;
     
     // Open in binary mode - this is crucial for reading raw bytes
     file_.open(filename, std::ios::binary);
@@ -73,7 +74,8 @@ bool PcapReader::readNextPacket(RawPacket& packet) {
     // Read the packet header (16 bytes)
     file_.read(reinterpret_cast<char*>(&packet.header), sizeof(PcapPacketHeader));
     if (!file_.good()) {
-        // End of file or error
+        read_failed_ = file_.bad() || !file_.eof() || file_.gcount() != 0;
+        if (read_failed_) std::cerr << "Error: Incomplete PCAP record header\n";
         return false;
     }
     
@@ -89,6 +91,7 @@ bool PcapReader::readNextPacket(RawPacket& packet) {
     if (packet.header.incl_len > global_header_.snaplen || 
         packet.header.incl_len > 65535) {
         std::cerr << "Error: Invalid packet length: " << packet.header.incl_len << std::endl;
+        read_failed_ = true;
         return false;
     }
     
@@ -97,6 +100,7 @@ bool PcapReader::readNextPacket(RawPacket& packet) {
     file_.read(reinterpret_cast<char*>(packet.data.data()), packet.header.incl_len);
     if (!file_.good()) {
         std::cerr << "Error: Could not read packet data" << std::endl;
+        read_failed_ = true;
         return false;
     }
     

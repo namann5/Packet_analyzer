@@ -89,7 +89,7 @@ enum class AppType {
 };
 
 std::string appTypeToString(AppType type);
-AppType sniToAppType(const std::string& sni);
+AppType sniToAppType(const std::string& sni, AppType fallback = AppType::HTTPS);
 
 std::string formatIP(uint32_t ip);
 
@@ -149,6 +149,9 @@ struct PacketJob {
     uint64_t packet_id = 0;
     bool trace = false;
     AppType classification = AppType::UNKNOWN;
+#ifdef DPI_REPLAY_PROFILE
+    std::chrono::steady_clock::time_point profile_start{};
+#endif
     std::string matched_rule;
     std::string decision_reason;
     FiveTuple tuple;

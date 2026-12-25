@@ -6,6 +6,7 @@
 #include <chrono>
 #include <cstring>
 #include <cstdio>
+#include <cstdlib>
 
 #ifdef _WIN32
   #include <winsock2.h>
@@ -30,9 +31,26 @@
 #include <CommonCrypto/CommonHMAC.h>
 #elif defined(DPI_HAVE_LIBCRYPTO)
 #include <openssl/hmac.h>
+#include <openssl/rand.h>
 #endif
 
 namespace DPI {
+
+static std::string engineNonce() {
+    unsigned char bytes[32];
+#ifdef _WIN32
+    if (BCryptGenRandom(nullptr, bytes, sizeof(bytes), BCRYPT_USE_SYSTEM_PREFERRED_RNG) < 0) return {};
+#elif defined(__APPLE__)
+    arc4random_buf(bytes, sizeof(bytes));
+#elif defined(DPI_HAVE_LIBCRYPTO)
+    if (RAND_bytes(bytes, sizeof(bytes)) != 1) return {};
+#else
+    return {};
+#endif
+    std::ostringstream hex;
+    for (auto byte : bytes) hex << std::hex << std::setw(2) << std::setfill('0') << unsigned(byte);
+    return hex.str();
+}
 
 static std::string signFrame(const std::string& key, const std::string& message) {
     unsigned char digest[32]{};
@@ -164,6 +182,8 @@ void IPCEmitter::closeSocketUnlocked() {
 bool IPCEmitter::internalConnect() {
     std::lock_guard<std::mutex> lock(socket_mutex_);
     if (connected_) return true;
+    if (auth_key_.empty() && PortableNet::getEnv("DASH_MODE") == "production") return false;
+    if (!auth_key_.empty() && host_ != "127.0.0.1") return false;
 
     struct addrinfo hints{}, *res = nullptr;
     std::memset(&hints, 0, sizeof(hints));
@@ -219,8 +239,7 @@ bool IPCEmitter::internalConnect() {
 
     freeaddrinfo(res);
     if (!auth_key_.empty()) {
-        if (host_ != "127.0.0.1" ||
-            setsockopt(s, SOL_SOCKET, SO_RCVTIMEO,
+        if (setsockopt(s, SOL_SOCKET, SO_RCVTIMEO,
 #ifdef _WIN32
                        reinterpret_cast<const char*>(&timeout), sizeof(timeout)
 #else
@@ -230,15 +249,33 @@ bool IPCEmitter::internalConnect() {
             closeSocketUnlocked();
             return false;
         }
-        char challenge[65];
+        const auto nonce = engineNonce();
+        const auto hello = nonce + "\n";
+        if (nonce.empty()) { closeSocketUnlocked(); return false; }
+        size_t sent = 0;
+        while (sent < hello.size()) {
+            auto count = ::send(s, hello.data() + sent, static_cast<int>(hello.size() - sent), MSG_NOSIGNAL);
+            if (count <= 0) { closeSocketUnlocked(); return false; }
+            sent += count;
+        }
+        // Fixed-width server nonce, separator, HMAC proof and newline.
+        char challenge[130];
         size_t received = 0;
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
         while (received < sizeof(challenge)) {
+            if (std::chrono::steady_clock::now() >= deadline) { closeSocketUnlocked(); return false; }
             auto count = ::recv(s, challenge + received, static_cast<int>(sizeof(challenge) - received), 0);
             if (count <= 0) { closeSocketUnlocked(); return false; }
             received += count;
         }
         challenge_.assign(challenge, 64);
-        if (challenge[64] != '\n' || challenge_.find_first_not_of("0123456789abcdef") != std::string::npos) {
+        const auto proof = signFrame(auth_key_, "listener-v1:" + nonce + ":" + challenge_);
+        unsigned difference = 0;
+        if (proof.size() == 64) {
+            for (size_t i = 0; i < proof.size(); ++i) difference |= proof[i] ^ challenge[65+i];
+        }
+        if (proof.size() != 64 || difference || challenge[64] != ' ' || challenge[129] != '\n' ||
+            challenge_.find_first_not_of("0123456789abcdef") != std::string::npos) {
             closeSocketUnlocked();
             return false;
         }
@@ -281,7 +318,7 @@ bool IPCEmitter::internalSend(const std::string& line) {
         total_sent += static_cast<size_t>(bytes_sent);
     }
 
-    return true;
+    return total_sent == frame.size();
 }
 
 void IPCEmitter::senderLoop() {
@@ -306,6 +343,9 @@ void IPCEmitter::senderLoop() {
             if (!internalSend(line)) {
                 closeSocket();
             }
+#ifdef DPI_QA_IPC_WITNESS
+            else std::clog << line;  // Only the synthetic fixture executable enables this.
+#endif
         }
     }
 }

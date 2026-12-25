@@ -58,7 +58,7 @@ std::string appTypeToString(AppType type) {
 }
 
 // Map SNI/domain to application type
-AppType sniToAppType(const std::string& sni) {
+AppType sniToAppType(const std::string& sni, AppType fallback) {
     if (sni.empty()) return AppType::UNKNOWN;
     
     // Convert to lowercase for matching
@@ -190,8 +190,7 @@ AppType sniToAppType(const std::string& sni) {
         return AppType::CLOUDFLARE;
     }
     
-    // If SNI is present but not recognized, still mark as TLS/HTTPS
-    return AppType::HTTPS;
+    return fallback;
 }
 
 } // namespace DPI

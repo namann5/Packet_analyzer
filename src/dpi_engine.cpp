@@ -427,6 +427,8 @@ bool DPIEngine::runCapture(CaptureSource& source,
     std::cout << "\n";
     if (source.isLive()) {
         std::cout << "[DPIEngine] Live capture stopped.\n";
+    } else if (source.readFailed()) {
+        std::cerr << "[DPIEngine] Capture read failed; results are partial\n";
     } else {
         std::cout << "[DPIEngine] Processing complete!\n";
         if (!output_file.empty()) {
@@ -435,8 +437,19 @@ bool DPIEngine::runCapture(CaptureSource& source,
     }
     std::cout << generateReport();
     std::cout << fp_manager_->generateClassificationReport();
+#ifdef DPI_REPLAY_PROFILE
+    auto queue_stats = [](const char* stage, int id, const auto& queue) {
+        std::cout << "PROFILE_QUEUE " << stage << ' ' << id << ' ' << queue.peak() << ' ' << queue.fullWaitMs() << '\n';
+    };
+    for (int i = 0; i < lb_manager_->getNumLBs(); ++i) queue_stats("lb", i, lb_manager_->getLB(i).getInputQueue());
+    for (int i = 0; i < fp_manager_->getNumFPs(); ++i) queue_stats("fp", i, fp_manager_->getFPQueue(i));
+    queue_stats("output", 0, output_queue_);
+    std::cout << "PROFILE_ANOMALY_NS " << sampled_jobs_ << ' ' << sampled_anomaly_time_.count() << '\n';
+    for (unsigned i = 0; i < 32; ++i)
+        if (decision_us_bins_[i]) std::cout << "PROFILE_LATENCY_US " << (uint64_t{1} << i) << ' ' << decision_us_bins_[i] << '\n';
+#endif
     
-    return true;
+    return !source.readFailed();
 }
 
 void DPIEngine::readerThreadLoop(CaptureSource* source) {
@@ -454,6 +467,10 @@ void DPIEngine::readerThreadLoop(CaptureSource* source) {
             }
         }
         const auto sequence = packet_id++;
+#ifdef DPI_REPLAY_PROFILE
+        const bool sample = !source->isLive() && sequence % 257 == 0;
+        auto started = sample ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+#endif
         auto reject = [&](const char* reason) {
             if (config_.verbose) {
                 std::ostringstream row;
@@ -483,9 +500,20 @@ void DPIEngine::readerThreadLoop(CaptureSource* source) {
         // Create packet job
         PacketJob job = createPacketJob(raw, parsed, sequence);
         job.trace = config_.verbose;
+#ifdef DPI_REPLAY_PROFILE
+        job.profile_start = started;
+        auto anomaly_start = sample ? std::chrono::steady_clock::now() : started;
+#endif
         // Stateful anomaly windows are evaluated in capture order. Doing this
         // in workers made the result depend on queue scheduling and worker count.
         job.anomaly_drop = anomaly_detector_ && anomaly_detector_->processPacket(job);
+#ifdef DPI_REPLAY_PROFILE
+        if (sample) {
+            ++sampled_jobs_;
+            sampled_anomaly_time_ += std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now() - anomaly_start);
+        }
+#endif
         
         // Update global stats
         stats_.total_packets++;
@@ -582,6 +610,15 @@ void DPIEngine::outputThreadFunc() {
 }
 
 void DPIEngine::handleOutput(const PacketJob& job, PacketAction action) {
+#ifdef DPI_REPLAY_PROFILE
+    if (job.profile_start != std::chrono::steady_clock::time_point{}) {
+        auto us = std::chrono::duration_cast<std::chrono::microseconds>(
+            std::chrono::steady_clock::now() - job.profile_start).count();
+        unsigned bin = 0;
+        while (bin < 31 && us > (int64_t{1} << bin)) ++bin;
+        decision_us_bins_[bin].fetch_add(1, std::memory_order_relaxed);
+    }
+#endif
     if (job.trace) {
         std::ostringstream row;
         const bool blocked = action == PacketAction::DROP;

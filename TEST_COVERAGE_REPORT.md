@@ -1,5 +1,9 @@
 # Test coverage and reproduction
 
+The sprint candidate passed 74 Python tests. Measured Python coverage was 75.67% of statements and 57.56% of branches. LLVM measured 69.63% of compiled project C++ lines and 54.81% of branch outcomes in the Windows offline build. The multi-binary export warned of mismatched function data. All four engineering targets remain open. [Sprint release gates](RELEASE_GATE_MATRIX.md)
+
+## Earlier evidence
+
 Fresh Windows regression: 56 Python tests passed, 70.22% statement coverage and 51.49% branch coverage. Windows Debug, Release and ASan each passed six Meson targets. The local WSL Ubuntu virtual disk could not be mounted. [December 16 release gates](RELEASE_GATE_MATRIX.md)
 
 Windows, MSVC 19.44, Python 3.12, Meson, Ninja, SQLite enabled. Run the following PowerShell commands from the repository. Choose unused paths for pytest temporary directories.

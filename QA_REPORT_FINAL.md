@@ -1,5 +1,9 @@
 # Packet Analyzer remediation assessment
 
+Current local assessment is 80/100, production NO-GO. The local sprint closed the truncated PCAP and HTTP classification defects, exercised signed IPC listener identity and proxy authentication, measured native coverage, and verified paired rollback. Historical assessments follow below. [Sprint release gates](RELEASE_GATE_MATRIX.md)
+
+## Earlier evidence
+
 December 16 superseding assessment: 73/100, production NO-GO. The original 63-point assessment is preserved below. [December 16 release gates](RELEASE_GATE_MATRIX.md)
 
 **Release verdict: NO-GO. Provisional quality score: 63/100, up from 46/100.** Windows native builds work and the local Python regression suite passes. Enforcement totals still change with the worker count in the largest offline replay. The cross-platform release gate lacks a verified result.

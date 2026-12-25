@@ -49,6 +49,7 @@ public:
     
     // Read the next packet, returns false if no more packets
     bool readNextPacket(RawPacket& packet);
+    bool readFailed() const { return read_failed_; }
     
     // Get the global header info
     const PcapGlobalHeader& getGlobalHeader() const { return global_header_; }
@@ -63,6 +64,7 @@ private:
     std::ifstream file_;
     PcapGlobalHeader global_header_;
     bool needs_byte_swap_ = false;
+    bool read_failed_ = false;
     
     // Helper to swap bytes if needed
     uint16_t maybeSwap16(uint16_t value);

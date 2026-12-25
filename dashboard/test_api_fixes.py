@@ -38,6 +38,40 @@ def test_duplicate_active_rule(client):
     assert len(client.get("/api/rules").json()) == 1
 
 
+def test_storage_fault_and_recovery(client, monkeypatch):
+    original = db_manager.DB_PATH
+    params = {"kind":"ip", "value":"192.0.2.28"}
+    monkeypatch.setattr(db_manager,"DB_PATH",original.parent/"missing"/"never.sqlite")
+    unavailable = client.post("/api/rules",params=params)
+    assert unavailable.status_code == 503 and str(original.parent) not in unavailable.text
+    monkeypatch.setattr(db_manager,"DB_PATH",original)
+    with monkeypatch.context() as read_only:
+        def connect():
+            conn = sqlite3.connect(original.as_uri()+"?mode=ro", uri=True)
+            conn.row_factory = sqlite3.Row
+            return conn
+        read_only.setattr(db_manager,"get_db_connection",connect)
+        assert client.post("/api/rules",params=params).status_code==503
+        assert client.get("/api/rules").json()==[]
+    assert client.post("/api/rules",params=params).is_success
+    assert len(client.get("/api/rules").json())==1
+
+
+def test_reader_and_operator_rotation(client, monkeypatch):
+    monkeypatch.setenv("DASH_MODE","production")
+    monkeypatch.setenv("DASH_READER_PASSWORD","old-reader")
+    old = ("reader","old-reader")
+    assert client.get("/api/stats",auth=old).is_success
+    monkeypatch.setenv("DASH_READER_PASSWORD","new-reader")
+    monkeypatch.setenv("DASH_API_TOKEN","new-operator")
+    new = ("reader","new-reader")
+    assert client.get("/api/stats",auth=old).status_code==401
+    params={"kind":"domain","value":"qa.example.test"}
+    assert client.post("/api/rules",auth=new,params=params).status_code==401
+    assert client.get("/api/rules",auth=new).json()==[]
+    assert client.post("/api/rules",auth=new,params=params,headers={"X-API-Token":"new-operator"}).is_success
+
+
 def test_production_reader_boundary(client, monkeypatch):
     from starlette.websockets import WebSocketDisconnect
     monkeypatch.setenv("DASH_MODE", "production")
@@ -57,7 +91,8 @@ def test_ipc_signed_frames_and_replay(client, monkeypatch):
     from dashboard import server
     monkeypatch.setenv("DPI_IPC_KEY", "fixture-key")
     seen = []
-    monkeypatch.setattr(server.state, "ingest", seen.append)
+    from unittest.mock import AsyncMock
+    monkeypatch.setattr(server.state, "ingest_async", AsyncMock(side_effect=lambda event, session: seen.append(event)))
 
     async def exchange():
         listener = await asyncio.start_server(server.handle_engine_connection, "127.0.0.1", 0)
@@ -65,7 +100,13 @@ def test_ipc_signed_frames_and_replay(client, monkeypatch):
         async with listener:
             async def connect():
                 reader, writer = await asyncio.open_connection("127.0.0.1", port)
-                nonce = (await reader.readline()).rstrip()
+                import secrets
+                engine_nonce = secrets.token_hex(32).encode()
+                writer.write(engine_nonce + b"\n")
+                await writer.drain()
+                nonce, proof = (await reader.readline()).rstrip().split(b" ")
+                assert proof == hmac.new(b"fixture-key", b"listener-v1:" + engine_nonce + b":" + nonce,
+                                         "sha256").hexdigest().encode()
                 return reader, writer, nonce
 
             reader, writer, nonce = await connect()

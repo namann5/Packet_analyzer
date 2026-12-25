@@ -244,6 +244,11 @@ private:
     std::atomic<bool> processing_complete_{false};
     std::atomic<bool> stop_capture_{false};
     std::atomic<bool> reader_finished_{false};
+#ifdef DPI_REPLAY_PROFILE
+    std::atomic<uint64_t> decision_us_bins_[32]{};
+    std::chrono::nanoseconds sampled_anomaly_time_{};
+    uint64_t sampled_jobs_ = 0;
+#endif
 
     // Reader thread (separate for PCAP input)
     std::thread reader_thread_;
