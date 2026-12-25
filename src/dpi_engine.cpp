@@ -489,6 +489,11 @@ void DPIEngine::readerThreadLoop(CaptureSource* source) {
             continue;
         }
         
+        if (parsed.is_continuation_fragment) {
+            reject("fragment_requires_reassembly");
+            continue;
+        }
+
         // Process IP packets with TCP/UDP or IPSec (ESP/AH)
         if (!parsed.has_ip || (!parsed.has_tcp && !parsed.has_udp &&
                                parsed.protocol != PacketAnalyzer::Protocol::ESP &&

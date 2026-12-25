@@ -89,3 +89,8 @@ CREATE INDEX IF NOT EXISTS idx_security_events_src_ip ON security_events(src_ip)
 CREATE INDEX IF NOT EXISTS idx_security_events_type ON security_events(type);
 CREATE INDEX IF NOT EXISTS idx_events_folded_type_time ON security_events(UPPER(type), created_at);
 CREATE INDEX IF NOT EXISTS idx_blocked_created ON blocked_flows(created_at);
+
+-- The receipt and its telemetry row are committed in the same transaction.
+CREATE TABLE IF NOT EXISTS telemetry_receipts (
+    delivery_id TEXT PRIMARY KEY NOT NULL
+) WITHOUT ROWID;

@@ -1,5 +1,61 @@
 # Release gates, December 18, 2026
 
+## Mission 90 candidate
+
+IPC saturation fixture passed exact identity equality with 10,144 accepted, acknowledged and stored events; 5,999 rejected at enqueue. Producer termination, continuous endurance and active dashboard restart remain open. DET-02 passed 50 synthetic replays. REC-02 passed the abrupt-engine test. Working tree on remediation/mission-90-dec24, based on d87db39. See [remediation register](REMEDIATION_PROGRESS.md).
+
+
+## December 24 verification
+
+The complete local Python suite passed 84/84 in 19.25 s with one deprecation warning. Six new HTTP tests exercise analyst provider outage, alert suggestions, empty data and blank input. Coverage reached 1,120/1,413 statements (79.26%) and 276/420 branches (65.71%). The 85% and 75% targets remain open. Application revision d87db39, with local QA-only additions. Evidence: build-final/dec24-suite.xml and build-final/dec24-coverage.json.
+
+END-01 BLOCKED by repeated execution-host interruptions. The December 19 attempt recorded 2,293.719 continuous seconds, 185 replays and 14,245,000 accounted packets. The December 24 retry stopped at 109.25 seconds, nine replays and 693,000 packets (549,054 forwarded and 143,946 blocked). Neither attempt has a process exit record. The dashboard process was absent after the execution server restarted. These windows cannot be combined. A persistent runner must complete one uninterrupted hour. Evidence: build-final/advanced-continuous-soak.jsonl and build-final/endurance-20261224-184124.jsonl.
+
+
+## Candidate verification, 19 December 2026
+
+Tested candidate `d87db3937e397030b3b3148a5f590700767dfbbc`. The change after `2ec7019` only builds the standalone viewer in the coverage workflow. Local measurements used Windows x64, isolated fixtures and SQLite stores. [Hosted execution on d87db39](https://github.com/namann5/Packet_analyzer/actions/runs/50507637704).
+
+**Local development GO. Portfolio demonstration CONDITIONAL GO** with isolated fixtures and disclosure of telemetry and protocol limits. **Internal beta NO-GO. Production NO-GO.**
+
+| ID | Requirement | Reproduce | Actual result | Status | Evidence | Remaining risk |
+|---|---|---|---|---|---|---|
+| PERF-01 | Concurrent stats completes before 400 ms writer lock release | python -m scripts.qa_api_lock_latency | Five trials, 20.4–37.5 ms, previously 411.2–507.7 ms | Pass | advanced-lock-after.jsonl | Other request paths can still stall |
+| PERF-02 | Paced reads p95 <50 ms and p99 <200 ms | python -m scripts.qa_dashboard_workload --seconds 8 | 10 and 50 clients passed both targets. At 100 clients p95 was 54 ms. At 200 clients p99 was 4,375 ms | Fail | advanced-paced-after.jsonl | High-load latency |
+| IPC-01 | Accepted events reach storage with matching identities across loss and saturation | python -m scripts.qa_ipc_delivery build-final/sprint-rc/qa_ipc_sender.exe | Tail marker missing at 120 s. 5,910 enqueue rejections and one full-write identity absent from storage | Fail | advanced-id-evidence.log | No durable acknowledgement |
+| REC-01 | Same live engine resumes telemetry after dashboard restart | python -m scripts.qa_active_recovery build-final/sprint-rc/dpi_engine.exe | One of three repeats resumed in 1.078 s. Two engines exited before delivering resumed telemetry | Fail | advanced-recovery-repeat-{0,1,2}.* | Recovery depends on the remaining replay duration |
+| STORE-01 | Bounded storage error, consistent database, successful retry | python -m pytest dashboard/test_telemetry_sessions.py dashboard/test_api_fixes.py | SQLite page-limit, readonly/unavailable store, overlapping sessions and retry assertions passed | Pass | advanced-junit.xml | Physical disk exhaustion and sudden power loss unverified |
+| DET-01 | Fixture VPN and anomaly labels agree | python -m scripts.qa_detector_boundaries build-final/sprint-rc/dpi_engine.exe | 521 labelled observations, 4 VPN positives and 2 anomaly positives, no FP or FN | Pass | advanced-detectors.json | Synthetic narrow corpus |
+| DET-02 | Continuation fragments cannot supply transport ports | Same command as DET-01 | Noninitial fragment received unrelated UDP ports. Valid IPv6 was rejected as unsupported | Fail | advanced-detectors.json | Fragment flow attribution incorrect |
+| COV-01 | Python >=85% statements and >=75% branches | Python coverage command in TEST_COVERAGE_REPORT.md | 76.36% statements and 59.76% branches | Fail | advanced-final-python.json | Untested failure branches |
+| COV-02 | Native >=80% lines and >=70% branches | Meson b_coverage + gcovr recipe in CI | Linux 3,097/4,418 lines and 3,100/7,789 branches | Fail | advanced-hosted-coverage/native-coverage.json | Different compiler branch models |
+| CI-01 | Cross-platform build, regressions, browser smoke, sanitizers and audit pass | gh run view 50507637704 | 15 of 15 jobs succeeded | Pass | [Hosted execution on d87db39](https://github.com/namann5/Packet_analyzer/actions/runs/50507637704) | Sanitizers cover exercised paths |
+| LIVE-01 | Capture, classify and apply capture-output policy on isolated veth | sudo bash scripts/qa_live_namespace.sh build/dpi_engine <python> | 175/166 received, zero reported drops in either run, 79/0 marked output packets, two signed sessions | Pass | [Hosted execution on d87db39](https://github.com/namann5/Packet_analyzer/actions/runs/50507637704) | Passive capture. 80 offered per run across startup |
+| PKG-01 | Fresh runtime install, checksum, compatible upgrade/rollback and cleanup | Windows clean-host job in .github/workflows/ci.yml | Baseline/upgrade/rollback stored 21/31/52 flows, rules 1/2/2. Integrity ok each stage | Pass | [Hosted execution on d87db39](https://github.com/namann5/Packet_analyzer/actions/runs/50507637704) | Hosted Windows image provides tooling |
+| AUTH-01 | HTTPS auth and protected WebSocket snapshot through Caddy | python -m scripts.qa_proxy_auth <caddy> <openssl> | Anonymous 401, authenticated browser 200, WSS snapshot received | Pass | Local Windows Caddy/browser run | Public deployment and credential lifecycle unverified |
+| AUTH-02 | Operational credential expiry, distribution, revocation and ingress quotas | Review configuration and operational evidence | No demonstrated TTL, active-session revocation, production secret distribution or deployment rate-limit acceptance run | Not Run | SECURITY_AUDIT.md | Deployment owner evidence required |
+
+Local evidence filenames refer to `build-final/`. Windows for local cases, Ubuntu for LIVE-01 and hosted native coverage. No additional hosted authorization is pending. Deployment owner input is required for AUTH-02.
+
+| Category | Score | Basis |
+|---|---:|---|
+| Functional correctness | 22/25 | Stable offline decisions and labelled tests. Continuation fragments receive incorrect flow identities. |
+| Security | 17/20 | Signed sessions, replay checks, negative reader/operator tests and HTTPS/WSS pass. Credential lifecycle and operational ingress limits remain open. |
+| Performance | 8/15 | Writer-lock isolation improved. Concurrent tail latency misses both targets at 200 clients. |
+| Reliability | 8/10 | Isolated storage recovery and deterministic packet accounting pass. Restart and saturated IPC delivery fail. |
+| UI/UX | 7/10 | Three hosted browser smoke jobs pass. Manual accessibility remains open. |
+| Code quality | 9/10 | Cross-platform compilation, static Python checks and hosted sanitizer jobs pass on exercised paths. |
+| Automated coverage | 4/5 | Both languages measured. All four coverage targets remain open. |
+| Deployment | 4/5 | Hosted clean Windows runtime upgrade/rollback and Linux live capture verified. Production deployment controls remain open. |
+| **Total** | **79/100** | Prior assessments were 46, 63, 67, 75 and 80. Against 80, functional correctness and reliability each lose one point, and deployment gains one. |
+
+**REC-02, abrupt engine exit on Windows.** Recovery passed (replacement telemetry at 79 ms, SQLite integrity ok); clean handling failed (unhandled reset in listener cleanup). Reproduce with python -m scripts.qa_engine_crash_recovery <engine> <77000-record replay>. See ADV-07 and build-final/advanced-abrupt-engine.{log,err}.
+
+**PERF-03, client-pool control. Fail.** Across three 200-client trials on Windows, median p99 fell from 4,960.9 ms with a shared generator pool to 132.5 ms with independent clients. Independent-client median p95 was 83.4 ms against 50 ms. The 50-client target also proved intermittent. Commands and per-stage variance are in PERFORMANCE_COMPARISON.md.
+
+### Earlier assessments
+
+
 ## Local sprint candidate
 
 **Production NO-GO, provisional 80/100.** This is the working tree based on `c1184cf`. The 13 hosted checks below belong to that commit. The new listener handshake requires upgrading the engine and dashboard together. The paired rollback test exercised both versions with the same temporary database.
@@ -123,3 +179,11 @@ Production verdict **NO-GO**. All local runs used Windows x64, MSVC 19.44 and is
 **Local development GO** on the tested Windows setup. **Portfolio demonstration CONDITIONAL GO** with isolated offline PCAP and demo credentials. **Internal beta NO-GO** pending protected deployment and recovery testing. **Production NO-GO** pending the outstanding release gates.
 
 Using the original weights, provisional score **73/100**. Functional correctness 22/25 (per-ID oracle and full replay), security 16/20 (signed frames and read credentials), performance 7/15 (offline sample), reliability 8/10 (native restart), UI/UX 7/10 (prior browser coverage), code quality 8/10 (Windows ASan), automated coverage 4/5 (measured Python shortfall, native unmeasured), deployment 1/5 (hosted results outstanding). Earlier assessments were 46, 63 and 67.
+
+## December 25 local verification
+
+M90-IPC-ACK-LOSS passed. A loopback fault fixture discarded the first listener receipt after querying SQLite to verify the event had committed. The native sender reconnected; both offered fixture IDs were acknowledged and stored once, with matching identities and SQLite integrity ok. Reproduce with python -m scripts.qa_lost_receipt build-final/mission90/qa_ipc_sender.exe. Artifact: build-final/mission90-lost-receipt.log.
+
+Windows LLVM MinGW/gcovr export measured 3,512/4,974 lines (70.61%) and 2,842/6,805 branches (41.76%). Both candidate targets failed. Snapshot from the offline Debug build, Meson tests, standalone viewer and detector fixture. Additional lost-receipt and engine restart runs occurred after the export. Artifact: build-final/mission90-native-coverage.json. Hosted GCC coverage is pending.
+
+On December 25 the local dashboard process was absent and the endurance harness had no exit record. Last uninterrupted window: 1,342.266 seconds after a 108.906-second sampling gap. All 8,393,000 packets across the complete file were accounted for (6,649,654 forwarded, 1,743,346 blocked). This does not satisfy END-01. The native scaling sweep also stopped partway through the 10-million-record mixed workload; no full-matrix aggregate is reported.

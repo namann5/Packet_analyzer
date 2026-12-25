@@ -46,6 +46,8 @@ public:
 private:
     std::string host_{"127.0.0.1"};
     const std::string auth_key_;
+    const std::string producer_id_;
+    std::atomic<uint64_t> sequence_{0}, accepted_{0}, rejected_{0}, written_{0};
     std::string challenge_;
     uint64_t frame_number_{0};
     uint16_t port_{9000};

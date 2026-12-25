@@ -1,5 +1,14 @@
 # Release readiness
 
+## Mission 90 candidate
+
+Local engineering use GO; isolated demonstration CONDITIONAL GO; internal beta and production NO-GO. Hosted checks on d87db39 do not cover these changes. Working tree on remediation/mission-90-dec24, based on d87db39. See [remediation register](REMEDIATION_PROGRESS.md).
+
+
+**19 December candidate d87db39: 79/100.** Local development GO, isolated portfolio demonstration CONDITIONAL GO, internal beta and production NO-GO. All 15 hosted jobs passed. Fragment attribution, best-effort telemetry loss, API tail latency and coverage remain open. [Current release gate matrix and scoring](RELEASE_GATE_MATRIX.md)
+
+## Historical assessment
+
 The local candidate scores 80/100. Development GO, isolated demonstration CONDITIONAL GO, internal beta NO-GO and production NO-GO. Windows installation and paired upgrade/rollback succeeded with the same SQLite database. Live acquisition, hosted checks for the candidate, coverage targets and reliable tail latency remain open. [Sprint release gates](RELEASE_GATE_MATRIX.md)
 
 ## Earlier evidence

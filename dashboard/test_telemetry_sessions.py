@@ -65,3 +65,28 @@ def test_sqlite_full_rolls_back_and_reopens(tmp_path, monkeypatch):
             raise AssertionError("expected the fixture page limit to reject the insert")
     assert not db_manager.get_rule_suggestions()
     assert db_manager.add_rule_suggestion("domain","example.test","recovered")["status"] == "pending"
+def test_receipt_is_atomic_and_idempotent(tmp_path, monkeypatch):
+    monkeypatch.setattr(db_manager, "DB_PATH", tmp_path / "receipts.sqlite")
+    db_manager.init_db()
+    state = server.DashboardState()
+    event = {"event": "app_classified", "delivery_id": "a" * 32 + ":1",
+             "app": "fixture", "bytes": 90, "blocked": True}
+    with closing(db_manager.get_db_connection()) as db:
+        db.execute("CREATE TRIGGER fixture_failure BEFORE INSERT ON blocked_flows BEGIN SELECT RAISE(ABORT,'fixture'); END")
+        try:
+            state.ingest(event)
+        except sqlite3.IntegrityError:
+            pass
+        else:
+            raise AssertionError("Expected the fixture write failure")
+        assert db.execute("SELECT count(*) FROM telemetry_receipts").fetchone()[0] == 0
+        assert db.execute("SELECT count(*) FROM flows").fetchone()[0] == 0
+        db.execute("DROP TRIGGER fixture_failure")
+
+        async def retry():
+            return await asyncio.gather(*(state.ingest_async(event, 1) for _ in range(8)))
+        outcomes = asyncio.run(retry())
+        assert outcomes.count(True) == 1 and outcomes.count(False) == 7
+        for table in ("flows", "blocked_flows", "telemetry_receipts"):
+            assert db.execute("SELECT count(*) FROM " + table).fetchone()[0] == 1
+        assert db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"

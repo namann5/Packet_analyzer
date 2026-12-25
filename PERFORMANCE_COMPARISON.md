@@ -1,5 +1,42 @@
 # Performance comparison
 
+## Mission 90 candidate
+
+The receipt protocol waits for ingestion per event. Its end-to-end performance cost and high-load API targets remain open pending comparable complete measurements. Working tree on remediation/mission-90-dec24, based on d87db39. See [remediation register](REMEDIATION_PROGRESS.md).
+
+
+## Candidate verification, 19 December 2026
+
+Tested candidate `d87db3937e397030b3b3148a5f590700767dfbbc`. The change after `2ec7019` only builds the standalone viewer in the coverage workflow. Local measurements used Windows x64, isolated fixtures and SQLite stores. [Hosted execution on d87db39](https://github.com/namann5/Packet_analyzer/actions/runs/50507637704).
+
+| Clients | Spike | Before p95 / p99 ms | After p50 / p95 / p99 ms | After req/s | CPU % / peak MiB | Loop / write p99 ms | HTTP / DB errors |
+|---:|---|---:|---:|---:|---:|---:|---:|
+| 10 | False | 10.8 / 13.9 | 4.7 / 7.2 / 21.8 | 9.0 | 9.1 / 59.7 | 22.7 / 19.5 | 0 / 0 |
+| 50 | False | 21.7 / 25.6 | 8.6 / 24.5 / 120.0 | 44.8 | 6.9 / 66.1 | 37.0 / 62.0 | 0 / 0 |
+| 100 | False | 28.8 / 37.7 | 17.7 / 54.1 / 188.1 | 88.6 | 23.5 / 80.1 | 28.6 / 108.6 | 0 / 0 |
+| 200 | False | 92.0 / 142.3 | 55.5 / 3163.6 / 4375.1 | 135.1 | 32.1 / 91.5 | 22.4 / 70.7 | 0 / 0 |
+| 200 | True | 3060.9 / 4607.0 | 1087.8 / 4783.8 / 6425.3 | 110.2 | 27.7 / 113.0 | 25.2 / 36.2 | 0 / 0 |
+
+Windows loopback, 8 s per stage, one open WS per client, one authenticated alternating stats/events read per second per client, periodic telemetry writer targeting 20/s. The spike removed read pacing. The client is closed loop; observed rate falls as latency rises. Machine load varied; results are single observations per stage. Repeat with `python -m scripts.qa_dashboard_workload --seconds 8 --tree <checkout>`. Raw before/after rows: build-final/advanced-paced-{before,after}.jsonl.
+
+Five 400 ms isolated SQLite lock trials moved unrelated stats completion from 411.2–507.7 ms to 20.4–37.5 ms. Unpaced and paced high-load tails still worsened in these runs. The historical 1,043.67 ms p99 and five-second recovery request timeout remain distinct observations. The controlled lock result cannot attribute either historical event to a single cause.
+
+### Load-generator sensitivity
+
+Three runs per client configuration exercised identical candidate code and pacing in sequential shared/independent/independent/shared/shared/independent order. On each request the instrumented ASGI wrapper recorded time from application entry to response headers. The client recorded total duration. Their difference includes client scheduling, socket and server admission delay, and response transfer. Each run had the integrated soak as background load.
+
+| 200 paced clients | Median p95 (range), ms | Median p99 (range), ms | Median req/s | HTTP errors |
+|---|---:|---:|---:|---:|
+| Shared HTTPX pool | 3,556.8 (2,702.0?4,557.1) | 4,960.9 (4,442.4?6,036.8) | 111.8 | 0 |
+| One HTTPX pool per simulated client | 83.4 (81.8?156.4) | 132.5 (119.1?232.8) | 178.7 | 0 |
+
+The shared client pool materially magnified the multi-second tail. All independent-pool runs still missed the 50 ms p95 target at 200 clients; one missed the 200 ms p99 target. Smaller loads also varied: one independent-pool run recorded p99 2,524 ms at 50 and 1,574 ms at 100. The initial 50-client pass is not a repeatable acceptance result. Both harnesses ran on the dashboard host. Production latency and the individual five-second recovery timeout require separate attribution.
+
+Reproduce with python -m scripts.qa_request_timing . and the same command with --independent-clients. All route and trial rows are in build-final/advanced-timing-{1..6}-*.jsonl. The local instrumentation is QA-only and postdates the hosted candidate.
+
+### Earlier assessments
+
+
 The December 16 post-fix Windows sample is recorded in NATIVE_BENCHMARK_REPORT.md and build-final/dec16-replay.log. [December 16 release gates](RELEASE_GATE_MATRIX.md)
 
 Windows, MSVC Release, loopback Uvicorn, Python 3.12 and temporary SQLite databases. Timings include client work where indicated. Reproduce from the repository root.

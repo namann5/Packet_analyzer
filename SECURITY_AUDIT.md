@@ -1,5 +1,21 @@
 # Security audit
 
+## Mission 90 candidate
+
+A keyed listener receipt binds to the verified frame tag. Sender retries the same identity across authenticated connections. Operational rotation, expiration and active revocation gates remain open. Working tree on remediation/mission-90-dec24, based on d87db39. See [remediation register](REMEDIATION_PROGRESS.md).
+
+
+## Candidate verification, 19 December 2026
+
+Tested candidate `d87db3937e397030b3b3148a5f590700767dfbbc`. The change after `2ec7019` only builds the standalone viewer in the coverage workflow. Local measurements used Windows x64, isolated fixtures and SQLite stores. [Hosted execution on d87db39](https://github.com/namann5/Packet_analyzer/actions/runs/50507637704).
+
+Candidate browser proxy test returned anonymous HTTPS 401, authenticated reader 200 and a protected WSS snapshot. Reproduce with `python -m scripts.qa_proxy_auth <caddy> <openssl>`. Hosted dashboard dependency audit passed for its installed requirements. Automated signed-frame, replay, listener identity and reader/operator boundary regressions passed. Rotated process-environment credentials rejected old keys on new requests. SQLite storage errors returned bounded service errors in tested paths.
+
+Credential expiry, production secret distribution, revocation of already-open sockets and production ingress rate limits have no acceptance evidence. WebSocket capacity and deadlines address distinct controls. No claim of protection against all resource exhaustion. Existing proxy evidence uses loopback and a fixture certificate.
+
+### Earlier assessments
+
+
 The sprint candidate requires proof of the shared IPC key from the listener before the engine emits signed telemetry. A receiver with an invalid proof got zero telemetry bytes. Upgrade and roll back keyed engines and dashboards as a pair. Caddy terminated TLS for an authenticated Chromium HTTPS/WSS session using an isolated fixture certificate. Anonymous HTTPS reads returned 401. WebSocket clients now have a per-process admission cap of 256 and bounded send times. The stalled-peer regression used a controlled transport. Listener host trust, IPC confidentiality and key rotation remain deployment concerns. [Sprint release gates](RELEASE_GATE_MATRIX.md)
 
 ## Earlier evidence

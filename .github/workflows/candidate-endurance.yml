@@ -1,0 +1,39 @@
+name: Candidate endurance
+on:
+  push:
+    branches: [remediation/mission-90-dec24]
+permissions:
+  contents: read
+
+jobs:
+  candidate-ci:
+    uses: ./.github/workflows/ci.yml
+  endurance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 95
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install meson ninja psutil -r dashboard/requirements.txt
+      - run: meson setup build --buildtype=release -Dsqlite=true && meson compile -C build
+      - name: Generate isolated repeated replay
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          source = Path("test_dpi.pcap").read_bytes()
+          Path("build/endurance.pcap").write_bytes(source[:24] + source[24:]*1000)
+          PY
+      - name: Run continuous endurance and record process status
+        run: |
+          set +e
+          python -u -m scripts.qa_integrated_soak build/dpi_engine build/endurance.pcap --minutes 60 > build/hour.jsonl 2> build/hour.err
+          result=$?
+          echo "$result" > build/hour.exit
+          exit "$result"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: endurance-evidence
+          path: build/hour.*

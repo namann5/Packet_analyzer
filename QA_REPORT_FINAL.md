@@ -1,5 +1,40 @@
 # Packet Analyzer remediation assessment
 
+## Mission 90 candidate
+
+Local release build and nine Meson targets passed. The Python suite passed 87 cases. Production and internal beta remain NO-GO. Last fully assessed score 79/100. Working tree on remediation/mission-90-dec24, based on d87db39. See [remediation register](REMEDIATION_PROGRESS.md).
+
+
+## December 24 verification
+
+The complete local Python suite passed 84/84 in 19.25 s with one deprecation warning. Six new HTTP tests exercise analyst provider outage, alert suggestions, empty data and blank input. Coverage reached 1,120/1,413 statements (79.26%) and 276/420 branches (65.71%). The 85% and 75% targets remain open. Application revision d87db39, with local QA-only additions. Evidence: build-final/dec24-suite.xml and build-final/dec24-coverage.json.
+
+END-01 BLOCKED by repeated execution-host interruptions. The December 19 attempt recorded 2,293.719 continuous seconds, 185 replays and 14,245,000 accounted packets. The December 24 retry stopped at 109.25 seconds, nine replays and 693,000 packets (549,054 forwarded and 143,946 blocked). Neither attempt has a process exit record. The dashboard process was absent after the execution server restarted. These windows cannot be combined. A persistent runner must complete one uninterrupted hour. Evidence: build-final/advanced-continuous-soak.jsonl and build-final/endurance-20261224-184124.jsonl.
+
+
+## Candidate verification, 19 December 2026
+
+Tested candidate `d87db3937e397030b3b3148a5f590700767dfbbc`. The change after `2ec7019` only builds the standalone viewer in the coverage workflow. Local measurements used Windows x64, isolated fixtures and SQLite stores. [Hosted execution on d87db39](https://github.com/namann5/Packet_analyzer/actions/runs/50507637704).
+
+**Local development GO. Portfolio demonstration CONDITIONAL GO** with isolated fixtures and disclosure of telemetry and protocol limits. **Internal beta NO-GO. Production NO-GO.**
+
+78 Python cases and nine local Meson targets passed. Hosted CI passed all 15 jobs. Scenario failures in the release matrix are outside those suite totals. See [test case register](QA_CASE_RESULTS.csv), [release gate matrix](RELEASE_GATE_MATRIX.md) and [endurance results](RELIABILITY_TEST_REPORT.md).
+
+| Category | Score | Basis |
+|---|---:|---|
+| Functional correctness | 22/25 | Stable offline decisions and labelled tests. Continuation fragments receive incorrect flow identities. |
+| Security | 17/20 | Signed sessions, replay checks, negative reader/operator tests and HTTPS/WSS pass. Credential lifecycle and operational ingress limits remain open. |
+| Performance | 8/15 | Writer-lock isolation improved. Concurrent tail latency misses both targets at 200 clients. |
+| Reliability | 8/10 | Isolated storage recovery and deterministic packet accounting pass. Restart and saturated IPC delivery fail. |
+| UI/UX | 7/10 | Three hosted browser smoke jobs pass. Manual accessibility remains open. |
+| Code quality | 9/10 | Cross-platform compilation, static Python checks and hosted sanitizer jobs pass on exercised paths. |
+| Automated coverage | 4/5 | Both languages measured. All four coverage targets remain open. |
+| Deployment | 4/5 | Hosted clean Windows runtime upgrade/rollback and Linux live capture verified. Production deployment controls remain open. |
+| **Total** | **79/100** | Prior assessments were 46, 63, 67, 75 and 80. Against 80, functional correctness and reliability each lose one point, and deployment gains one. |
+
+### Earlier assessments
+
+
 Current local assessment is 80/100, production NO-GO. The local sprint closed the truncated PCAP and HTTP classification defects, exercised signed IPC listener identity and proxy authentication, measured native coverage, and verified paired rollback. Historical assessments follow below. [Sprint release gates](RELEASE_GATE_MATRIX.md)
 
 ## Earlier evidence

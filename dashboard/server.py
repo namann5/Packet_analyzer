@@ -137,7 +137,8 @@ class DashboardState:
         event = self._prepare(event)
         if event is None:
             return None
-        self._persist(event, 1)
+        if self._persist(event, 1) is False:
+            return False
         return self._apply(event)
 
     async def ingest_async(self, event: Any, session_id: int) -> bool | None:
@@ -145,7 +146,8 @@ class DashboardState:
         if event is None:
             return None
         if event.get("event") in ("security_alert", "anomaly", "app_classified"):
-            await asyncio.to_thread(self._persist, event, session_id)
+            if await asyncio.to_thread(self._persist, event, session_id) is False:
+                return False
         return self._apply(event)
 
     @staticmethod
@@ -154,6 +156,11 @@ class DashboardState:
         if not isinstance(event, dict):
             return
 
+        if "delivery_id" in event and (
+            not isinstance(event["delivery_id"], str)
+            or re.fullmatch(r"[0-9a-f]{32}:[0-9]{1,20}", event["delivery_id"]) is None
+        ):
+            return None
         kind = event.get("event")
         counters = ("total_packets", "total_bytes", "blocked_total", "scan_alerts",
                     "syn_flood_alerts", "dns_tunnel_alerts", "malicious_domain_blocks",
@@ -187,12 +194,23 @@ class DashboardState:
         return event
 
     @staticmethod
-    def _persist(event: dict, db_session_id: int) -> None:
+    def _persist(event: dict, db_session_id: int) -> bool | None:
+        def first_delivery(cursor):
+            if "delivery_id" not in event:
+                return True
+            cursor.execute(
+                "INSERT INTO telemetry_receipts(delivery_id) VALUES (?) ON CONFLICT(delivery_id) DO NOTHING",
+                (event["delivery_id"],),
+            )
+            return cursor.rowcount == 1
+
         kind = event.get("event")
         if kind in ("anomaly", "security_alert"):
             conn = db_manager.get_db_connection()
             try:
                 cursor = conn.cursor()
+                if not first_delivery(cursor):
+                    return False
                 detail = event.get("detail", {})
                 if isinstance(detail, str):
                     src_ip = event.get("five_tuple", {}).get("src_ip", "")
@@ -216,6 +234,8 @@ class DashboardState:
             conn = db_manager.get_db_connection()
             try:
                 cursor = conn.cursor()
+                if not first_delivery(cursor):
+                    return False
                 tuple_data = event.get("five_tuple", {})
                 bval = event.get("bytes", DEFAULT_PACKET_BYTES)
                 try:
@@ -520,6 +540,15 @@ async def shutdown_ipc_and_children() -> None:
             print(f"[shutdown] warning: failed to terminate child process {getattr(proc, 'pid', proc)}: {exc}")
 
 
+async def _close_engine_writer(writer: asyncio.StreamWriter) -> None:
+    writer.close()
+    try:
+        await writer.wait_closed()
+    except ConnectionError:
+        # The peer can disappear between the last read and transport shutdown.
+        pass
+
+
 async def handle_engine_connection(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
     """Handles an incoming connection from the C++ DPI engine."""
     key = os.getenv("DPI_IPC_KEY", "").encode()
@@ -527,16 +556,22 @@ async def handle_engine_connection(reader: asyncio.StreamReader, writer: asyncio
         "DASH_HOST", "127.0.0.1") not in {"127.0.0.1", "::1", "localhost"}
     if not key:
         if protected:
-            writer.close()
-            await writer.wait_closed()
+            await _close_engine_writer(writer)
             return
         await _consume_engine_frames(reader.read, writer)
         return
     challenge = secrets.token_hex(32).encode()
     sequence = 0
 
+    last_tag = b""
+
+    async def acknowledge():
+        receipt = hmac.digest(key, b"receipt-v1:" + last_tag, "sha256").hex().encode()
+        writer.write(receipt + b"\n")
+        await asyncio.wait_for(writer.drain(), timeout=3)
+
     async def verified_frame(_size):
-        nonlocal sequence
+        nonlocal sequence, last_tag
         raw = await reader.readline()
         if not raw:
             return b""
@@ -547,6 +582,7 @@ async def handle_engine_connection(reader: asyncio.StreamReader, writer: asyncio
         expected = hmac.new(key, message, "sha256").hexdigest().encode()
         if not hmac.compare_digest(tag, expected):
             raise ValueError("Invalid telemetry signature")
+        last_tag = tag
         sequence += 1
         return line
 
@@ -560,15 +596,14 @@ async def handle_engine_connection(reader: asyncio.StreamReader, writer: asyncio
         await writer.drain()
         first = await asyncio.wait_for(verified_frame(0), timeout=3)
         if first:
-            await _consume_engine_frames(verified_frame, writer, first)
+            await _consume_engine_frames(verified_frame, writer, first, acknowledge)
     except (ValueError, OSError, TimeoutError, asyncio.IncompleteReadError):
         pass
     finally:
-        writer.close()
-        await writer.wait_closed()
+        await _close_engine_writer(writer)
 
 
-async def _consume_engine_frames(read, writer, first=b"") -> None:
+async def _consume_engine_frames(read, writer, first=b"", acknowledge=None) -> None:
     peer = writer.get_extra_info("peername")
     print(f"[ipc] C++ engine connected from {peer}")
     _active_engine_conns.add(writer)
@@ -597,6 +632,10 @@ async def _consume_engine_frames(read, writer, first=b"") -> None:
                         event = json.loads(line)
                         if isinstance(event, dict):
                             accepted = await state.ingest_async(event, session_id)
+                            if acknowledge and event.get("delivery_ack") is True:
+                                if accepted is None or not event.get("delivery_id"):
+                                    return
+                                await acknowledge()
                             if accepted and event.get("event") == "stats":
                                 packets = event.get("total_packets", packets)
                                 dropped = event.get("blocked_total", dropped)

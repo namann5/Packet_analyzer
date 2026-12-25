@@ -1,5 +1,9 @@
 # Final release assessment
 
+**19 December candidate d87db39: 79/100.** Local development GO, isolated portfolio demonstration CONDITIONAL GO, internal beta and production NO-GO. All 15 hosted jobs passed. Fragment attribution, best-effort telemetry loss, API tail latency and coverage remain open. [Current release gate matrix and scoring](RELEASE_GATE_MATRIX.md)
+
+## Historical assessment
+
 The local sprint candidate scores **80/100**. Production and internal beta remain **NO-GO**. The candidate passed all nine native build-system targets on MSVC and LLVM and 74 Python regressions. Its 48-record labelled corpus caught a plaintext HTTP classification error, now fixed. Local evidence also covers TLS proxy authentication, paired database rollback, native coverage and an hour-long integrated soak of the keyed-listener build. Coverage remains below target and the soak recorded a one-second API p99. The last hosted result, 13 passing checks, applies to baseline c1184cf. Older snapshots below are historical. [Current release gates and scoring](RELEASE_GATE_MATRIX.md)
 
 **Verdict: NO-GO for production. Provisional score: 67/100.**

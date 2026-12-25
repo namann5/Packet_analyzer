@@ -1,5 +1,32 @@
 # Test coverage and reproduction
 
+## Mission 90 candidate
+
+87 Python cases passed with 79.17% statements and 65.60% branches; see build-final/mission90-py.json and mission90-junit.xml. Candidate native coverage remains unverified. Working tree on remediation/mission-90-dec24, based on d87db39. See [remediation register](REMEDIATION_PROGRESS.md).
+
+
+## December 24 verification
+
+The complete local Python suite passed 84/84 in 19.25 s with one deprecation warning. Six new HTTP tests exercise analyst provider outage, alert suggestions, empty data and blank input. Coverage reached 1,120/1,413 statements (79.26%) and 276/420 branches (65.71%). The 85% and 75% targets remain open. Application revision d87db39, with local QA-only additions. Evidence: build-final/dec24-suite.xml and build-final/dec24-coverage.json.
+
+
+## Candidate verification, 19 December 2026
+
+Tested candidate `d87db3937e397030b3b3148a5f590700767dfbbc`. The change after `2ec7019` only builds the standalone viewer in the coverage workflow. Local measurements used Windows x64, isolated fixtures and SQLite stores. [Hosted execution on d87db39](https://github.com/namann5/Packet_analyzer/actions/runs/50507637704).
+
+| Configuration | Statements or lines | Branches |
+|---|---:|---:|
+| Windows Python, coverage.py | 1,079/1,413 (76.36%) | 251/420 (59.76%) |
+| Linux GCC, hosted gcovr | 3,097/4,418 (70.10%) | 3,100/7,789 (39.80%) |
+| Windows LLVM MinGW, per-TU gcovr | 3,616/4,945 (73.12%) | 3,012/6,729 (44.76%) |
+
+The four thresholds (85/75 Python, 80/70 native) remain unmet. The old multi-object LLVM export reported mismatched inline/unused functions; the wrapper now rejects this warning. Clean per-translation-unit gcov data supersedes that export. Compiler-specific denominators differ. The Linux job compiles all targets, tests and runs the standalone viewer before exporting the report. It measures the offline configuration.
+
+Reproduce Python using `python -m coverage run --branch --source=dashboard,ai_agent --omit="*/test_*.py" -m pytest dashboard tests test_m5_harness.py` and `python -m coverage json`. Native: configure `meson setup build --buildtype=debug -Dsqlite=true -Db_coverage=true`, compile, run Meson tests serially, run `build/packet_analyzer test_dpi.pcap`, then execute the gcovr filters in .github/workflows/ci.yml. Artifacts: advanced-final-python.json, advanced-native-all-targets.json and advanced-hosted-coverage/native-coverage.json in build-final.
+
+### Earlier assessments
+
+
 The sprint candidate passed 74 Python tests. Measured Python coverage was 75.67% of statements and 57.56% of branches. LLVM measured 69.63% of compiled project C++ lines and 54.81% of branch outcomes in the Windows offline build. The multi-binary export warned of mismatched function data. All four engineering targets remain open. [Sprint release gates](RELEASE_GATE_MATRIX.md)
 
 ## Earlier evidence
@@ -37,3 +64,7 @@ python -m scripts.qa_browser_smoke
 Raw results are in build-qa-debug/meson-logs/testlog.txt, build-qa-release/meson-logs/testlog.txt and build-final/qa-coverage.json. Initial Meson dashboard runs hit access denial in the inherited pytest temporary directory. Both configurations passed on retry with separate writable fixture directories.
 
 Python percentages cover dashboard and ai_agent only. Native and frontend line/branch coverage are unmeasured. Cross-platform CI execution, labeled classification corpus, full browser workflow matrix, accessibility with assistive technology, native leak/race diagnostics and live capture remain open. CI configuration alone supplies no execution evidence.
+
+## December 25 local verification
+
+Windows LLVM MinGW/gcovr export measured 3,512/4,974 lines (70.61%) and 2,842/6,805 branches (41.76%). Both candidate targets failed. Snapshot from the offline Debug build, Meson tests, standalone viewer and detector fixture. Additional lost-receipt and engine restart runs occurred after the export. Artifact: build-final/mission90-native-coverage.json. Hosted GCC coverage is pending.

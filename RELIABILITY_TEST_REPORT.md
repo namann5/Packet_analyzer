@@ -1,5 +1,30 @@
 # Reliability test report
 
+## Mission 90 candidate
+
+The strengthened native test required accepted == acknowledged == stored in sequence. All 10,144 accepted events reached SQLite once. Tail marker arrived. See build-final/mission90-accepted-ids.log. Normal engine exit still reports incomplete deliveries. Dashboard restart trials reproduced failure. Endurance has experienced a 108.906 s gap and reset its observation window. Working tree on remediation/mission-90-dec24, based on d87db39. See [remediation register](REMEDIATION_PROGRESS.md).
+
+
+## December 24 verification
+
+END-01 BLOCKED by repeated execution-host interruptions. The December 19 attempt recorded 2,293.719 continuous seconds, 185 replays and 14,245,000 accounted packets. The December 24 retry stopped at 109.25 seconds, nine replays and 693,000 packets (549,054 forwarded and 143,946 blocked). Neither attempt has a process exit record. The dashboard process was absent after the execution server restarted. These windows cannot be combined. A persistent runner must complete one uninterrupted hour. Evidence: build-final/advanced-continuous-soak.jsonl and build-final/endurance-20261224-184124.jsonl.
+
+
+## Candidate verification, 19 December 2026
+
+Tested candidate `d87db3937e397030b3b3148a5f590700767dfbbc`. The change after `2ec7019` only builds the standalone viewer in the coverage workflow. Local measurements used Windows x64, isolated fixtures and SQLite stores. [Hosted execution on d87db39](https://github.com/namann5/Packet_analyzer/actions/runs/50507637704).
+
+**IPC provides best-effort telemetry.** Native fixture offered 16,137 unique IDs. Queue accepted 10,227 and rejected 5,910. Sender witnessed 2,591 complete writes and SQLite stored 2,591 unique IDs. The sets differed by one in each direction, with zero stored duplicates. The first 32 steady IDs arrived in order. The accepted tail marker missed its 120 s deadline. Reconnection did not recover the complete stream. A successfully completed socket write does not establish storage. The missing witness for a persisted ID limits exact attribution of losses. Reproduce IPC-01 from RELEASE_GATE_MATRIX.md; evidence: build-final/advanced-id-evidence.log, transmitted.jsonl and delivery.sqlite in advanced-id-evidence/.
+
+**Active recovery failed in two of three repeats.** In the passing run the same engine recovered in 1.078 s and accounted for all 1,001,000 packets (685,006 forwarded, 315,994 blocked). Other repeats exited before the listener received resumed telemetry. Two simultaneous signed streams each persisted all 32 fixture IDs in the correct session. Tests covered a SQLite page cap, lock, failed write, unavailable database and retries. OS-level full-volume failure and an abrupt host power loss remain unverified. Windows proactor reset callbacks were observed during high-frequency replay disconnects.
+
+A prior interrupted run had a sampling gap of over one hour. The continuous soak harness resets its observation window after a gap longer than 90 s. See the final endurance entry above the historical assessments when available.
+
+An abrupt engine termination test killed the native process after its first stored flow. A replacement process delivered its first committed flow in 0.079 s. The old session closed and SQLite integrity was ok (2,318 flows across the test). An unhandled socket-close exception appeared in the dashboard listener; recovery passed and clean disconnect handling failed. Reproduce with python -m scripts.qa_engine_crash_recovery build-final/sprint-rc/dpi_engine.exe build-final/replay-77000.pcap. Logs: build-final/advanced-abrupt-engine.log and .err.
+
+### Earlier assessments
+
+
 A 3,605-second integrated Windows run completed 285 engine processes and authenticated WebSocket snapshots, with exact native accounting for 21,945,000 packets. API p99 reached 1,043.67 ms on the shared host. An active dashboard restart during a separate 1,001,000-packet replay re-established signed telemetry and preserved a concurrently written rule. One run hit an HTTP timeout and its retry succeeded. IPC does not persist or acknowledge each event. [Sprint release gates](RELEASE_GATE_MATRIX.md)
 
 ## Earlier evidence
@@ -15,3 +40,9 @@ The native 77,000 packet replay matrix ran 50 processes across five worker count
 ## Still unverified
 
 Engine restart while dashboard remains connected, dashboard restart while engine remains connected, IPC recovery during active traffic, database unavailability, AI provider timeout, deliberately slow WebSocket clients, queue saturation, concurrent rule updates and storage-full handling were not run. Native sustained memory trend and Windows leak diagnostics were not measured. A local soak result does not substitute for engine-plus-dashboard endurance.
+
+## December 25 local verification
+
+M90-IPC-ACK-LOSS passed. A loopback fault fixture discarded the first listener receipt after querying SQLite to verify the event had committed. The native sender reconnected; both offered fixture IDs were acknowledged and stored once, with matching identities and SQLite integrity ok. Reproduce with python -m scripts.qa_lost_receipt build-final/mission90/qa_ipc_sender.exe. Artifact: build-final/mission90-lost-receipt.log.
+
+On December 25 the local dashboard process was absent and the endurance harness had no exit record. Last uninterrupted window: 1,342.266 seconds after a 108.906-second sampling gap. All 8,393,000 packets across the complete file were accounted for (6,649,654 forwarded, 1,743,346 blocked). This does not satisfy END-01. The native scaling sweep also stopped partway through the 10-million-record mixed workload; no full-matrix aggregate is reported.
