@@ -1,5 +1,17 @@
 # Security audit
 
+## Phase III candidate `2fda76a2154e749602b29faf284698d67358fed3`
+
+The baseline audit reproduced **CVE-2026-137940** on Pillow 13.0.0. The requirements listed Pillow directly and the installed ReportLab metadata also required it. [Pillow's advisory](https://github.com/python-pillow/Pillow/security/advisories/GHSA-rr9w-vmjp-9cg9) identifies an integer overflow in ImageMath operations through 13.0.0 and lists 13.1.0 as patched. [PyPI](https://pypi.org/project/pillow/) returned 13.0.0 as latest at the December 25 check. The report endpoint did not need image processing.
+
+Commit `2128131` removed both dependencies, added a paginated text PDF renderer, and included it in the offline package. The candidate audit resolved 28 packages with no known vulnerabilities, no Pillow or ReportLab, and no scanner exceptions. Both hosted Python audits passed. The local strict PDF read verified 124 application names over three pages, including escaped delimiters, in an environment without either image dependency. Output uses Courier with WinAnsi encoding. Characters outside that repertoire become replacement question marks. HTML is the full Unicode option.
+
+Production-mode checks cover credential expiry, rotation, revocation at the next active send, signed frame replay, HTTP body and rate limits, WebSocket capacity, and separation of analyst suggestions from operator approval. A local Caddy fixture returned 401 to anonymous HTTPS, 200 to a credentialed browser and a WSS snapshot. The fixture uses an isolated certificate. Operational key distribution, actual filesystem permissions, browser credential caching and immediate idle-session termination remain outside these tests. The receiver needs a deployment-specific receipt retention policy that preserves replay protection.
+
+[Reproduction and raw evidence](docs/evidence/phase3/README.md) · [Hosted CI](https://github.com/namann5/Packet_analyzer/actions/runs/51925470278) · [Endurance](https://github.com/namann5/Packet_analyzer/actions/runs/51925466230)
+
+## Earlier assessments
+
 ## Candidate 009eb0c
 
 Verified revision `009eb0cb6491ee9dedc022b4c41ac057108d3c8d`. Fifteen of sixteen hosted jobs passed. [Exact candidate run](https://github.com/namann5/Packet_analyzer/actions/runs/51771493586).

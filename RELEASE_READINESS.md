@@ -1,5 +1,19 @@
 # Release readiness
 
+## Phase III candidate `2fda76a2154e749602b29faf284698d67358fed3`
+
+**NO-GO for internal beta and production.** The [assessment](FINAL_RELEASE_ASSESSMENT.md) awards 88/100. No merge or production release was performed.
+
+[CI](https://github.com/namann5/Packet_analyzer/actions/runs/51925470278) passed 15/17 jobs. Linux and Windows native branch coverage failed. [The endurance workflow](https://github.com/namann5/Packet_analyzer/actions/runs/51925466230) passed 16/18. Linux failed the same threshold. Its Windows coverage job timed out during dashboard tests. The separate CI run completed Windows coverage on this SHA.
+
+The hosted hour passed with 3,631.3 continuous seconds, 110 replays and 8,470,000 accounted packets. After the final marker, 1,489,071 durable admissions matched 1,489,071 stored receipts. Rejected offers totaled **0**. Pending events totaled 0. SQLite integrity was ok.
+
+Reopening requires verified native branch coverage of at least 70% on both platforms, a green full matrix with zero endurance rejections, and manual accessibility acceptance. Recheck the latency outliers and characterize the intended deployment's sustained rate before setting a capacity limit. See [gate details](RELEASE_GATE_MATRIX.md).
+
+[Reproduction and raw evidence](docs/evidence/phase3/README.md) · [Hosted CI](https://github.com/namann5/Packet_analyzer/actions/runs/51925470278) · [Endurance](https://github.com/namann5/Packet_analyzer/actions/runs/51925466230)
+
+## Earlier assessments
+
 ## Candidate 009eb0c
 
 Verified revision `009eb0cb6491ee9dedc022b4c41ac057108d3c8d`. Fifteen of sixteen hosted jobs passed. [Exact candidate run](https://github.com/namann5/Packet_analyzer/actions/runs/51771493586).

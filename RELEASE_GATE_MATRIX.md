@@ -1,4 +1,25 @@
-# Release gates, December 18, 2026
+# Release gate matrix
+
+## Phase III candidate `2fda76a2154e749602b29faf284698d67358fed3`
+
+**NO-GO.** [CI](https://github.com/namann5/Packet_analyzer/actions/runs/51925470278) passed 15/17 jobs. Linux and Windows native branch coverage failed. [The endurance workflow](https://github.com/namann5/Packet_analyzer/actions/runs/51925466230) passed 16/18. Linux failed the same threshold. Its Windows coverage job timed out during dashboard tests. The separate CI run completed Windows coverage on this SHA.
+
+| Gate | Decision | Change, evidence and scope |
+|---|---|---|
+| Dependency audit and report export | Pass | Removed image dependencies. [Resolved packages](docs/evidence/phase3/audit.json) and [PDF check](docs/evidence/phase3/report.log). WinAnsi text only. |
+| Authenticated HTTP | Qualified pass | Event reads run off-loop. [Confirmation](docs/evidence/phase3/api-confirmation.jsonl) passed 20/20. [First series](docs/evidence/phase3/api.jsonl) missed one 10-client p95. The original single generator still measured 50.3 ms at 200. |
+| Regression coverage | Blocked | Independent gates enforce all four thresholds. [Coverage counts](TEST_COVERAGE_REPORT.md) show 48.38% and 48.42% native branches against 70%. |
+| Continuous endurance | Passed | Bounded staging and rejection checks. [Hour log](docs/evidence/phase3/hour.jsonl) records 0 rejections. |
+| Recovery | Pass for tested faults | [Crash tests](docs/evidence/phase3/outbox-crashes.log) and [lost receipt](docs/evidence/phase3/lost.log) exercise persistence across interruption. |
+| Overload | Qualified | [Ramp](docs/evidence/phase3/rates.csv) reconciles rejections. 4,350/s held for two minutes. The historical 311-replay case remains unverified. |
+| Native matrix | Complete | [60 configurations](docs/evidence/phase3/replay.csv) with verified forwarded identities. No per-packet latency distribution. |
+| Protocol and enforcement | Limited | [Labeled boundaries](docs/evidence/phase3/detectors.json) and [security checks](SECURITY_AUDIT.md). No IPv6 or reassembly. |
+| Accessibility | Open | [Browser checks](docs/evidence/phase3/browser.log) and visual review. Manual assistive-technology and keyboard acceptance outstanding. |
+| Cross-platform, sanitizers, browsers, capture and installation | Passed individually | [Hosted jobs](docs/evidence/phase3/matrix-hosted.json) cover the tested runner configurations. The full matrix remains blocked. |
+
+[Reproduction and raw evidence](docs/evidence/phase3/README.md) · [Hosted CI](https://github.com/namann5/Packet_analyzer/actions/runs/51925470278) · [Endurance](https://github.com/namann5/Packet_analyzer/actions/runs/51925466230)
+
+## Earlier assessments
 
 ## Candidate 009eb0c
 

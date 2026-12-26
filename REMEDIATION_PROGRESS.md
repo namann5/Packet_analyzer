@@ -1,5 +1,19 @@
 # Local remediation register
 
+## Phase III candidate `2fda76a2154e749602b29faf284698d67358fed3`
+
+The branch advanced from 009eb0c through 2128131 (PDF dependency removal, dashboard scheduling, accessibility, coverage checks and benchmarks) to 2fda76a (bounded staging, strict soak accounting, rule persistence and timing instrumentation). The evidence commit documents these binaries and sources.
+
+[CI](https://github.com/namann5/Packet_analyzer/actions/runs/51925470278) passed 15/17 jobs. Linux and Windows native branch coverage failed. [The endurance workflow](https://github.com/namann5/Packet_analyzer/actions/runs/51925466230) passed 16/18. Linux failed the same threshold. Its Windows coverage job timed out during dashboard tests. The separate CI run completed Windows coverage on this SHA.
+
+The hosted hour passed with 3,631.3 continuous seconds, 110 replays and 8,470,000 accounted packets. After the final marker, 1,489,071 durable admissions matched 1,489,071 stored receipts. Rejected offers totaled **0**. Pending events totaled 0. SQLite integrity was ok.
+
+The full 180-run native matrix completed. Confirmation passed 20 HTTP trials with independent generators. The original single-process p95 remained just over target at 200 clients. Native branches and manual accessibility remain open. [Assessment](FINAL_RELEASE_ASSESSMENT.md) · [Coverage](TEST_COVERAGE_REPORT.md) · [Performance](PERFORMANCE_COMPARISON.md) · [Security](SECURITY_AUDIT.md) · [Reliability](RELIABILITY_TEST_REPORT.md)
+
+[Reproduction and raw evidence](docs/evidence/phase3/README.md) · [Hosted CI](https://github.com/namann5/Packet_analyzer/actions/runs/51925470278) · [Endurance](https://github.com/namann5/Packet_analyzer/actions/runs/51925466230)
+
+## Earlier assessments
+
 ## Candidate 009eb0c
 
 Verified revision `009eb0cb6491ee9dedc022b4c41ac057108d3c8d`. Fifteen of sixteen hosted jobs passed. [Exact candidate run](https://github.com/namann5/Packet_analyzer/actions/runs/51771493586).

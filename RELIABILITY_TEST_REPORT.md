@@ -1,5 +1,29 @@
 # Reliability test report
 
+## Phase III candidate `2fda76a2154e749602b29faf284698d67358fed3`
+
+### Continuous integration workload
+
+The hosted hour passed with 3,631.3 continuous seconds, 110 replays and 8,470,000 accounted packets. After the final marker, 1,489,071 durable admissions matched 1,489,071 stored receipts. Rejected offers totaled **0**. Pending events totaled 0. SQLite integrity was ok.
+
+The dashboard restarted once. Compared with the 112 replays and 8,624,000 packets at 009eb0c, this run completed two fewer replays and processed 154,000 fewer packets. It preserved zero rejection and complete drain at the observed rate. The maximum sample gap was 35.71 s, sampled dashboard RSS peaked at 57.9 MiB, and API probe p95/p99 measured 2.21/2.39 ms. The engine processed 2,332.5 packets/s including harness overhead. Before the marker, staging rejected 0 offers and storage rejected 0. [Samples and drain](docs/evidence/phase3/hour.jsonl) · [Exit status](docs/evidence/phase3/hour.exit) · [Crash recovery](docs/evidence/phase3/outbox-crashes.log)
+
+The earlier 2128131 run finished green despite 8,441 rejected offers. The new harness fails on any rejection. Staging now has two limits, 16,384 entries and 16 MiB of payload. An item becomes durable only after SQLite commits it. The [lost-receipt fixture](docs/evidence/phase3/lost.log) forced a disconnect after one commit. Two connections produced two unique stored events and two acknowledgments.
+
+### Controlled telemetry ramp
+
+The highest two-minute rate demonstrated without rejection or a growing final backlog on this Windows host was **4,350 offers/s**. The producer staged 522,000 alerts and all were stored. Acknowledgment backlog peaked at 7,605 and ended at zero. At 4,500/s storage rejected 5,008, with 28,273 outstanding at the last sample. A timing interruption invalidated the first 4,650/s trial. Its retry achieved 4,653.2 offers/s with 0 rejections and 2.52 s recovery. Backlog grew from 17 at ten seconds to 10,754 at the last sample, so the zero-rejection retry does not establish steady state.
+
+At 4,800/s over 60 seconds the queue absorbed the burst, but unacknowledged rows rose from 2,080 at ten seconds to 14,688. At 5,400/s storage rejected 76,458 offers. At 20,000/s the producer offered 1,200,000 events. Staging rejected 7,680 and storage rejected 1,044,351. All 147,969 durable admissions were stored. Sampled staging peaked at 16,384, combined RSS at 62.8 MiB and spool plus journal at 4,227,648 bytes. Recovery took 13.36 s. The acknowledgment rate fell behind durable writes under load. Increasing queue capacity alone would delay overload.
+
+[All rates, CPU, API p95, depth, storage, acknowledgment and recovery](docs/evidence/phase3/rates.csv) · [Per-second observations](docs/evidence/phase3/capacity.jsonl) · [Longer trials](docs/evidence/phase3/refine.jsonl) · [Retry](docs/evidence/phase3/rate-retry.jsonl)
+
+The ramp isolates telemetry from packet processing. It cannot establish a universal maximum or reproduce the historical 311 native replays in an hour. The hosted hour used a slower replay cadence. The two workloads must be interpreted separately.
+
+[Reproduction and raw evidence](docs/evidence/phase3/README.md) · [Hosted CI](https://github.com/namann5/Packet_analyzer/actions/runs/51925470278) · [Endurance](https://github.com/namann5/Packet_analyzer/actions/runs/51925466230)
+
+## Earlier assessments
+
 ## Candidate 009eb0c
 
 Verified revision `009eb0cb6491ee9dedc022b4c41ac057108d3c8d`. Fifteen of sixteen hosted jobs passed. [Exact candidate run](https://github.com/namann5/Packet_analyzer/actions/runs/51771493586).

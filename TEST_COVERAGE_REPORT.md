@@ -1,5 +1,22 @@
 # Test coverage and reproduction
 
+## Phase III candidate `2fda76a2154e749602b29faf284698d67358fed3`
+
+| Hosted platform | Python statements ≥85% | Python branches ≥75% | Native lines ≥80% | Native branches ≥70% |
+|---|---:|---:|---:|---:|
+| Linux | 1,378/1,536 (89.71%) | 388/496 (78.23%) | 3,818/4,673 (81.70%) | **4,074/8,421 (48.38%)** |
+| Windows | 1,378/1,536 (89.71%) | 388/496 (78.23%) | 3,839/4,687 (81.91%) | **4,086/8,439 (48.42%)** |
+
+Three of four thresholds pass on both platforms. Both native jobs failed the explicit ratio check. Linux needs another 1,821 covered branches and Windows 1,822 at these denominators. GCC marks 2,371 and 2,383 missed edges respectively as exception paths. All remain counted. The Linux report also shows 300 missed non-throw edges in IPC emission, 225 in the DPI engine and 213 in VPN detection. The branch shortfall remains a release blocker.
+
+The new tests exercise replay following ACK loss, partial frames, transactional rollback, quota exhaustion, outbox restart, rule persistence and precedence, clock expiry, flow eviction, simulator reconnection, and 4,096 seeded parser mutations. The CLI suite forces a failed SQLite rewrite and checks the previously stored rule. Both CI platforms preserve the full JSON and run the gate independently. A duplicate Windows job in the endurance workflow timed out in dashboard tests after 60 seconds. The separate CI job on the identical SHA completed those tests and published the Windows counts above.
+
+The isolated Windows Python run passed 120 tests with a TestClient deprecation warning. The first local attempt had 87 setup errors from denied access to the shared pytest temporary directory. A new isolated base directory resolved that environment problem. The branch ratios here use hosted coverage.py and gcovr, with no compiler-edge filtering added.
+
+[Reproduction and raw evidence](docs/evidence/phase3/README.md) · [Hosted CI](https://github.com/namann5/Packet_analyzer/actions/runs/51925470278) · [Endurance](https://github.com/namann5/Packet_analyzer/actions/runs/51925466230)
+
+## Earlier assessments
+
 ## Candidate 009eb0c
 
 Verified revision `009eb0cb6491ee9dedc022b4c41ac057108d3c8d`. Fifteen of sixteen hosted jobs passed. [Exact candidate run](https://github.com/namann5/Packet_analyzer/actions/runs/51771493586).

@@ -1,5 +1,55 @@
 # Performance comparison
 
+## Phase III candidate `2fda76a2154e749602b29faf284698d67358fed3`
+
+### Dashboard
+
+The confirmation series passed the HTTP thresholds in all 20 trials. The first series passed 19 of 20. At 200 clients all ten trials met even the 40/100 ms stretch targets. The worst 10-client result in the first series was 51.42 ms p95. Test startup overlapped the end of the isolated pytest retry by three seconds. Causation is unproven. Across 28,800 requests there were zero HTTP, JSON or database errors.
+
+| Series | Clients | HTTP p95 ms, trials 1–5 | HTTP p99 ms, trials 1–5 | Errors |
+|---|---:|---|---|---:|
+| First | 10 | 51.42, 18.28, 7.3, 21.94, 18.41 | 158.81, 50.99, 54.72, 48.13, 60.32 | 0 |
+| First | 50 | 18.05, 18.1, 18.06, 17.76, 17.71 | 18.88, 18.78, 18.73, 33.05, 18.52 | 0 |
+| First | 100 | 19.03, 18.47, 18.07, 18.62, 18.27 | 34.56, 20.55, 24.41, 34.32, 23.8 | 0 |
+| First | 200 | 33.28, 30.92, 30.31, 28.9, 27.02 | 63.96, 54.68, 48.93, 50.37, 36.81 | 0 |
+| Confirmation | 10 | 43.76, 8.41, 18.31, 18.49, 18.46 | 64.94, 57.2, 52.72, 82.68, 49.96 | 0 |
+| Confirmation | 50 | 17.6, 17.98, 18.29, 17.86, 11.18 | 18.63, 23.48, 18.96, 18.66, 18.71 | 0 |
+| Confirmation | 100 | 18.53, 19.35, 18.3, 18.51, 18.01 | 20.82, 31.96, 20.25, 20.43, 20.45 | 0 |
+| Confirmation | 200 | 26.57, 29.89, 28.62, 29.93, 25.83 | 44.08, 50.01, 43.22, 49.49, 42.37 | 0 |
+
+Four load processes shared one host with an isolated Uvicorn process. Each client maintained an authenticated WebSocket and its own HTTP session. Requests alternated between stats and events at one request per client per second. The 200-client offered load was 200 requests/s. Time from scheduled start includes generator delay. The first confirmation trial at 10 clients measured 53.39 ms scheduled p95 versus 43.76 ms HTTP p95. The confirmation series therefore passes the HTTP metric with a scheduling caveat. Both series are preserved in [first run](docs/evidence/phase3/api.jsonl) and [confirmation](docs/evidence/phase3/api-confirmation.jsonl).
+
+The prior candidate reported 51.8–57.5 ms HTTP p95 at 200 clients using one generator process. The current driver splits scheduling across processes. This difference prevents attributing the whole improvement to the server. The server now performs SQLite event reads off the event loop and serializes one fresh message per broadcast while retaining reader checks. The isolated diagnostics at 200 clients measured p95 of 0.021–0.023 ms for authorization, 0.035–0.039 ms for response validation and serialization, 0.59–0.78 ms for thread dispatch, 2.08–2.27 ms for connection setup and 13.55–26.60 ms for reads including setup. Full fan-out p95 was 33.01–76.04 ms. These intervals overlap. Profiling ran under additional native load and is diagnostic only. [Samples](docs/evidence/phase3/profile.jsonl)
+
+The [original single-process comparison](docs/evidence/phase3/legacy.jsonl) measured 50.3/70.0 ms p95/p99 with 0 errors for its paced 200-client stage. Its separate unpaced spike reached 392.1/431.7 ms with 0 HTTP or response errors. These runs have different pacing from the fixed-rate trials.
+
+### Native replay
+
+Median input packets per second, two measured runs after one warm-up. The machine had 12 logical processors. The script uses a fixed seed to vary worker order. [Replay timings, CPU, memory and accounting](docs/evidence/phase3/replay.csv) and [all trials](docs/evidence/phase3/matrix.jsonl) cover all 60 configurations.
+
+| Traffic | Input | 1 worker | 2 | 4 | 8 | 16 |
+|---|---:|---:|---:|---:|---:|---:|
+| mixed | 77,000 | 354,455 | 323,384 | 315,359 | 321,279 | 309,841 |
+| mixed | 1,000,000 | 374,100 | 369,916 | 351,290 | 345,636 | 335,976 |
+| mixed | 10,000,000 | 385,129 | 365,741 | 353,787 | 345,944 | 342,837 |
+| single | 77,000 | 369,475 | 360,978 | 345,731 | 361,834 | 353,252 |
+| single | 1,000,000 | 404,608 | 405,819 | 403,357 | 398,353 | 397,770 |
+| single | 10,000,000 | 407,857 | 406,259 | 405,585 | 403,436 | 404,559 |
+| cardinality | 77,000 | 380,018 | 370,810 | 360,835 | 359,536 | 351,581 |
+| cardinality | 1,000,000 | 413,139 | 403,388 | 400,029 | 404,892 | 408,485 |
+| cardinality | 10,000,000 | 420,719 | 408,927 | 458,466 | 411,876 | 411,384 |
+| boundary | 77,000 | 650,525 | 577,870 | 630,158 | 571,627 | 649,258 |
+| boundary | 1,000,000 | 701,583 | 737,121 | 744,100 | 720,910 | 685,710 |
+| boundary | 10,000,000 | 701,461 | 737,463 | 731,287 | 664,318 | 724,397 |
+
+All 180 runs reconciled input counts and every size/distribution group matched forwarded packet identities across workers. For 10 million mixed packets, 6,762,247 were forwarded and 3,237,753 blocked. Measured mixed replays took 25.68–29.35 seconds with sampled CPU of 325–400% and peak RSS of 9.41–10.10 MiB. One worker led that workload. There is no evidence of linear scaling.
+
+Single-flow and 65,536-source high-cardinality captures repeat a SYN to one destination, with unique timestamps. Only the first 500 packets were forwarded for each 10M case. The boundary case intentionally truncated three of every four frames. Its input rate includes 7.5 million parser rejections per 10 million records. The raw evaluated_pps field reports throughput after those rejections. Timing includes startup and output I/O. These are wall-clock replay latencies, not packet dwell-time percentiles.
+
+[Reproduction and raw evidence](docs/evidence/phase3/README.md) · [Hosted CI](https://github.com/namann5/Packet_analyzer/actions/runs/51925470278) · [Endurance](https://github.com/namann5/Packet_analyzer/actions/runs/51925466230)
+
+## Earlier assessments
+
 ## Candidate 009eb0c
 
 Verified revision `009eb0cb6491ee9dedc022b4c41ac057108d3c8d`. Fifteen of sixteen hosted jobs passed. [Exact candidate run](https://github.com/namann5/Packet_analyzer/actions/runs/51771493586).

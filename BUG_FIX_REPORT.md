@@ -1,5 +1,22 @@
 # Packet Analyzer defect verification
 
+## Phase III candidate `2fda76a2154e749602b29faf284698d67358fed3`
+
+| Change | Observable verification | Residual limitation |
+|---|---|---|
+| Replace ReportLab and Pillow with a text PDF renderer | Empty and populated report tests, multi-page extraction, escaped delimiters, clean dependency audit | WinAnsi text repertoire |
+| Run SQLite event reads on a worker and encode a snapshot once per WebSocket broadcast | Authenticated multi-client timing, slow-reader removal and active credential tests | Server and generator share hardware |
+| Bound durable staging by both 16,384 entries and 16 MiB of framed payload | Burst counters distinguish staging and persistence failure. Endurance now fails on any rejected offer | RAM offers become durable only after SQLite commit |
+| Refuse edits to corrupt rule files, validate whole IDs and ports, check failed saves | Trigger-induced rollback preserves the old SQLite row. Invalid edits leave the JSON file unchanged | JSON file replacement is not a crash-atomic transaction |
+| Guard negative tracker indices, restore explicit VPN option precedence, validate numeric options | Native lifecycle, flag parsing and policy tests | Synthetic traffic only |
+| Close failed simulator sockets, expose chart values, wrap mobile messages | Simulator fault tests and three browser engines. Chrome snapshots at 390, 768 and 1,440 px | No live screen-reader transcript |
+
+The first hosted endurance run on `2128131` returned success despite 8,441 rejections. The revised check records the drain result before failing on any rejection. The first run did not distinguish storage from staging, so a specific cause for each old rejection cannot be established.
+
+[Reproduction and raw evidence](docs/evidence/phase3/README.md) · [Hosted CI](https://github.com/namann5/Packet_analyzer/actions/runs/51925470278) · [Endurance](https://github.com/namann5/Packet_analyzer/actions/runs/51925466230)
+
+## Earlier assessments
+
 ## Candidate 009eb0c
 
 Verified revision `009eb0cb6491ee9dedc022b4c41ac057108d3c8d`. Fifteen of sixteen hosted jobs passed. [Exact candidate run](https://github.com/namann5/Packet_analyzer/actions/runs/51771493586).

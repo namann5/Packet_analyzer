@@ -1,5 +1,30 @@
 # Final release assessment
 
+## Phase III candidate `2fda76a2154e749602b29faf284698d67358fed3`
+
+**88/100. Internal beta and production remain NO-GO.** Local development and isolated demonstrations can proceed with synthetic traffic. This assessment scores the tested code. Later documentation commits carry no additional test credit.
+
+| Category | Points | Evidence and limits |
+|---|---:|---|
+| Functional correctness | 23/25 | Rule persistence failures now surface. Replay decisions agree across workers. IPv6 and full fragment reassembly remain unsupported. |
+| Security | 19/20 | Clean audit, signed replay tests, live credential checks and TLS fixture. Detector labels cover a small synthetic set. |
+| Performance | 12/15 | Five confirmation runs per load passed. The original driver still missed 50 ms and sustained ingestion has a finite measured range. |
+| Reliability | 9/10 | Hosted hour passed. Crash recovery and lost receipts reconcile. Higher rates still cause rejection. |
+| UI/UX | 8/10 | Browser, axe and responsive checks. Manual keyboard and screen-reader acceptance remain open. |
+| Code quality | 9/10 | Explicit failure counters, transaction regressions and independent gates. Native error handling still has large untested sections. |
+| Automated coverage | 4/5 | Three thresholds pass on both systems. Native branches fall over 21 percentage points short on each. |
+| Deployment | 4/5 | Hosted offline install, upgrade, rollback and isolated capture passed. The required matrix is red. |
+
+[CI](https://github.com/namann5/Packet_analyzer/actions/runs/51925470278) passed 15/17 jobs. Linux and Windows native branch coverage failed. [The endurance workflow](https://github.com/namann5/Packet_analyzer/actions/runs/51925466230) passed 16/18. Linux failed the same threshold. Its Windows coverage job timed out during dashboard tests. The separate CI run completed Windows coverage on this SHA.
+
+The hosted hour passed with 3,631.3 continuous seconds, 110 replays and 8,470,000 accounted packets. After the final marker, 1,489,071 durable admissions matched 1,489,071 stored receipts. Rejected offers totaled **0**. Pending events totaled 0. SQLite integrity was ok.
+
+[Gate decisions](RELEASE_GATE_MATRIX.md) · [Capacity and recovery](RELIABILITY_TEST_REPORT.md) · [API and native trials](PERFORMANCE_COMPARISON.md)
+
+[Reproduction and raw evidence](docs/evidence/phase3/README.md) · [Hosted CI](https://github.com/namann5/Packet_analyzer/actions/runs/51925470278) · [Endurance](https://github.com/namann5/Packet_analyzer/actions/runs/51925466230)
+
+## Earlier assessments
+
 ## Candidate 009eb0c
 
 Verified revision `009eb0cb6491ee9dedc022b4c41ac057108d3c8d`. Fifteen of sixteen hosted jobs passed. [Exact candidate run](https://github.com/namann5/Packet_analyzer/actions/runs/51771493586).
