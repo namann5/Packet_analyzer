@@ -98,7 +98,8 @@ void IPCEmitter::cleanupWSA() {
 #endif
 
 IPCEmitter::IPCEmitter() : auth_key_(PortableNet::getEnv("DPI_IPC_KEY")),
-    producer_id_(engineNonce().substr(0, 32)) {
+    producer_id_(engineNonce().substr(0, 32)),
+    queue_(PortableNet::getEnv("DPI_IPC_OUTBOX").empty() ? 10000 : 16384) {
 #ifdef _WIN32
     initWSA();
 #endif
@@ -132,7 +133,10 @@ IPCEmitter::~IPCEmitter() {
         sender_thread_.join();
     }
     std::clog << "[ipc] accepted=" << accepted_ << " rejected=" << rejected_
-              << " completed_deliveries=" << written_ << " incomplete_at_exit="
+              << " completed_deliveries=" << written_
+              << " staging_rejected=" << staging_rejected_
+              << " storage_rejected=" << storage_rejected_
+              << " incomplete_at_exit="
               << (outbox_ ? "see-outbox" : std::to_string(accepted_.load() - written_.load())) << '\n';
 #ifdef _WIN32
     cleanupWSA();
@@ -437,24 +441,40 @@ void IPCEmitter::persistOffers() {
             if (!next) break;
             batch.push_back(std::move(*next));
         }
+        size_t bytes = 0;
+        for (const auto& line : batch) bytes += line.size();
         if (outbox_->append(batch)) accepted_ += batch.size();
-        else rejected_ += batch.size();
+        else {
+            storage_rejected_ += batch.size();
+            rejected_ += batch.size();
+        }
+        staging_bytes_ -= bytes;
     }
 }
 
 bool IPCEmitter::offerRawJson(const std::string& json_str) {
     if (!outbox_) return sendRawJson(json_str);
     auto line = prepareFrame(json_str);
-    if (running_ && !line.empty() && queue_.tryPush(std::move(line))) return true;
+    if (running_ && !line.empty()) {
+        const size_t bytes = line.size();
+        const auto reserved = staging_bytes_.fetch_add(bytes);
+        if (reserved <= staging_limit - bytes && queue_.tryPush(std::move(line))) return true;
+        staging_bytes_ -= bytes;
+        ++staging_rejected_;
+    }
     ++rejected_;
     return false;
 }
 
 bool IPCEmitter::sendRawJson(const std::string& json_str) {
     auto line = prepareFrame(json_str);
-    if (running_ && !line.empty() && (outbox_ ? outbox_->append({line}) : queue_.tryPush(std::move(line)))) {
-        ++accepted_;
-        return true;
+    if (running_ && !line.empty()) {
+        if (outbox_ ? outbox_->append({line}) : queue_.tryPush(std::move(line))) {
+            ++accepted_;
+            return true;
+        }
+        if (outbox_) ++storage_rejected_;
+        else ++staging_rejected_;
     }
     ++rejected_;
     return false;

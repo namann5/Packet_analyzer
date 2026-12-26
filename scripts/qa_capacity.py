@@ -86,6 +86,11 @@ async def stage(binary, directory, rate, seconds):
             accepted, rejected, completed = map(int, re.search(
                 r"accepted=(\d+) rejected=(\d+) completed_deliveries=(\d+)", text).groups())
             assert offered == accepted + rejected and accepted <= staged
+            queue_rejected, storage_rejected = map(int, re.search(
+                r"staging_rejected=(\d+) storage_rejected=(\d+)", text).groups())
+            assert queue_rejected == offered - staged
+            assert storage_rejected == staged - accepted
+            assert 0 <= completed <= accepted
             initial_pending = accepted-completed
             if initial_pending:
                 # A synchronous marker sits behind all pending rows and provides a FIFO drain barrier.
@@ -115,7 +120,8 @@ async def stage(binary, directory, rate, seconds):
                 assert stored == accepted+bool(initial_pending)
                 assert conn.execute("SELECT COUNT(DISTINCT json_extract(details_json,'$.fixture_id')) FROM security_events").fetchone()[0] == stored
             print(json.dumps(dict(rate=rate, offered=offered, staged=staged, accepted=accepted,
-                rejected=rejected, ack_at_exit=completed, saved_excluding_marker=accepted,
+                rejected=rejected, staging_rejected=queue_rejected, storage_rejected=storage_rejected,
+                ack_at_exit=completed, saved_excluding_marker=stored-int(bool(initial_pending)),
                 peak_depth=peak, offer_seconds=end-start, recovery_seconds=recovery,
                 api_p95_ms=pct(latency,.95), samples=samples)), flush=True)
         finally:

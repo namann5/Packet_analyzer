@@ -160,12 +160,17 @@ jobs:
       - run: meson compile -C build
       - run: meson test -C build --num-processes 1 --print-errorlogs
       - run: build/packet_analyzer test_dpi.pcap
+      - run: python -m scripts.qa_rule_failures build
+      - run: python -m scripts.qa_detector_boundaries build/dpi_engine${{ runner.os == 'Windows' && '.exe' || '' }}
+      - run: python -m scripts.qa_lost_receipt build/qa_ipc_sender${{ runner.os == 'Windows' && '.exe' || '' }}
       - run: python -m scripts.qa_outbox_recovery build/qa_ipc_sender${{ runner.os == 'Windows' && '.exe' || '' }}
-      - run: gcovr --root . --filter 'src/' --filter 'include/' --exclude 'src/test_track_b\.cpp' --json-summary native-coverage.json build
+      - run: gcovr --root . --filter 'src/' --filter 'include/' --exclude 'src/test_track_b\.cpp' --json-summary native-coverage.json --json native-details.json build
       - uses: actions/upload-artifact@v4
         with:
           name: native-coverage-${{ matrix.os }}
-          path: native-coverage.json
+          path: |
+            native-coverage.json
+            native-details.json
       - run: python -m scripts.qa_coverage_gate native-coverage.json
 
   # Track A: live capture requires libpcap - build separately on Linux.

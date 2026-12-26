@@ -391,6 +391,10 @@ bool RulesStore::save(const std::string& path, std::string& error) const {
     }
     file << jsonlite::dumps(root, 1) << "\n";
     file.close();
+    if (!file) {
+        error = "Failed to write rules file: " + path;
+        return false;
+    }
 
     std::cout << "[RulesStore] Saved " << rules_.size() << " rules to " << path << std::endl;
     return true;
@@ -585,7 +589,7 @@ bool RulesStore::applyTo(RuleManager& rm, std::string& error) const {
         } else if (r.type == "port") {
             char* end = nullptr;
             long port = std::strtol(r.value.c_str(), &end, 10);
-            if (end == r.value.c_str() || port < 0 || port > 65535) {
+            if (end == r.value.c_str() || end != r.value.data() + r.value.size() || port < 0 || port > 65535) {
                 error = "Invalid port value in rule '" + r.value + "'";
                 return false;
             }

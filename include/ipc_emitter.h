@@ -65,7 +65,12 @@ private:
     std::atomic<bool> running_{true};
     mutable std::mutex socket_mutex_;
 
-    ThreadSafeQueue<std::string> queue_{10000};
+    // Hold one 13,537-event replay burst even if the writer is descheduled.
+    // Bound durable staging by both payload bytes and item count.
+    static constexpr size_t staging_limit = 16 * 1024 * 1024;
+    std::atomic<size_t> staging_bytes_{0};
+    std::atomic<uint64_t> staging_rejected_{0}, storage_rejected_{0};
+    ThreadSafeQueue<std::string> queue_;
     std::thread sender_thread_;
 
     std::unique_ptr<TelemetryOutbox> outbox_;

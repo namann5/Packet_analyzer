@@ -89,6 +89,10 @@ async def run(engine, capture, minutes, directory):
                                        for table in ("capture_sessions", "flows"))
                 counts = re.search(rb"accepted=(\d+) rejected=(\d+) completed_deliveries=(\d+)", errors)
                 assert counts, errors[-800:]
+                causes = re.search(rb"staging_rejected=(\d+) storage_rejected=(\d+)", errors)
+                assert causes, errors[-800:]
+                stage_rejections, storage_rejections = map(int, causes.groups())
+                assert stage_rejections + storage_rejections == int(counts[2])
                 accepted_total += int(counts[1])
                 rejected_total += int(counts[2])
                 with closing(sqlite3.connect(database)) as db:
@@ -109,6 +113,7 @@ async def run(engine, capture, minutes, directory):
                     restarted = False
                 previous_sample = now
                 print(json.dumps(dict(accepted=accepted_total, rejected=rejected_total, stored=saved, pending=pending, awaiting_retirement=overlap, integrity=integrity, seconds=now-start, sample_gap=gap, continuous_seconds=now-window_start, engine_runs=cycles,
+                      stage_rejections=stage_rejections, storage_rejections=storage_rejections,
                       ws_snapshots=snapshots, sessions=sessions, flows=flows, db_bytes=database.stat().st_size,
                       dashboard_pid=dashboard.pid, dashboard_rss=proc.memory_info().rss,
                       dashboard_handles=proc.num_handles() if os.name=="nt" else proc.num_fds(),
@@ -155,6 +160,8 @@ async def run(engine, capture, minutes, directory):
                 assert db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
             print(json.dumps(dict(event="drained", accepted=accepted_total, stored=saved,
                                   rejected=rejected_total, pending=pending, integrity="ok")), flush=True)
+            if rejected_total:
+                raise RuntimeError(f"Endurance rejected {rejected_total} telemetry offers")
     finally:
         for process in (child, dashboard):
             if process and process.returncode is None:
