@@ -1,4 +1,5 @@
 #include "ipc_emitter.h"
+#include "ipc_transfer.h"
 #include "platform.h"
 #include <iostream>
 #include <sstream>
@@ -81,39 +82,67 @@ static std::string signFrame(const std::string& key, const std::string& message)
 }
 
 #ifdef _WIN32
-std::atomic<int> IPCEmitter::wsa_init_count_{0};
-
 void IPCEmitter::initWSA() {
-    if (wsa_init_count_++ == 0) {
-        WSADATA wsa;
-        WSAStartup(MAKEWORD(2, 2), &wsa);
-    }
-}
-
-void IPCEmitter::cleanupWSA() {
-    if (--wsa_init_count_ == 0) {
-        WSACleanup();
-    }
+    WSADATA wsa;
+    if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0)
+        throw std::runtime_error("Cannot initialize Winsock");
 }
 #endif
 
-IPCEmitter::IPCEmitter() : auth_key_(PortableNet::getEnv("DPI_IPC_KEY")) {
+IPCEmitter::IPCEmitter() : auth_key_(PortableNet::getEnv("DPI_IPC_KEY")),
+    producer_id_(engineNonce().substr(0, 32)),
+    queue_(PortableNet::getEnv("DPI_IPC_OUTBOX").empty() ? 10000 : 16384) {
+    const auto path = PortableNet::getEnv("DPI_IPC_OUTBOX");
+    if (!path.empty()) {
+        if (auth_key_.empty()) throw std::runtime_error("A telemetry outbox requires authenticated IPC");
+        auto limit = PortableNet::getEnv("DPI_IPC_OUTBOX_MIB");
+        if (limit.empty()) limit = "64";
+        if (limit.size() > 4 || limit.find_first_not_of("0123456789") != std::string::npos ||
+            std::stoul(limit) < 1 || std::stoul(limit) > 4096)
+            throw std::runtime_error("DPI_IPC_OUTBOX_MIB must be 1..4096");
+        outbox_ = std::make_unique<TelemetryOutbox>(path, static_cast<unsigned>(std::stoul(limit)));
+    }
 #ifdef _WIN32
     initWSA();
 #endif
-    running_ = true;
-    sender_thread_ = std::thread(&IPCEmitter::senderLoop, this);
+    try {
+        if (outbox_) spool_writer_ = std::thread(&IPCEmitter::persistOffers, this);
+#ifdef DPI_TEST_STARTUP
+        if (beforeSenderStart) beforeSenderStart();
+#endif
+        sender_thread_ = std::thread(&IPCEmitter::senderLoop, this);
+    } catch (...) {
+        queue_.shutdown();
+        if (spool_writer_.joinable()) spool_writer_.join();
+#ifdef _WIN32
+        WSACleanup();
+#endif
+        throw;
+    }
 }
 
 IPCEmitter::~IPCEmitter() {
-    running_ = false;
     queue_.shutdown();
+    if (spool_writer_.joinable()) {
+        spool_writer_.join();
+        // Capture is already stopped. Allow one SQLite busy-timeout interval
+        // to retire committed rows, then leave any remainder for restart.
+        if (!outbox_->waitUntilEmpty(std::chrono::seconds(5)))
+            std::clog << "[ipc] shutdown deadline reached; retaining pending rows\n";
+    }
+    running_ = false;
     closeSocket();
     if (sender_thread_.joinable()) {
         sender_thread_.join();
     }
+    std::clog << "[ipc] accepted=" << accepted_ << " rejected=" << rejected_
+              << " completed_deliveries=" << written_
+              << " staging_rejected=" << staging_rejected_
+              << " storage_rejected=" << storage_rejected_
+              << " incomplete_at_exit="
+              << (outbox_ ? "see-outbox" : std::to_string(accepted_.load() - written_.load())) << '\n';
 #ifdef _WIN32
-    cleanupWSA();
+    WSACleanup();
 #endif
 }
 
@@ -148,6 +177,7 @@ bool IPCEmitter::connect(const std::string& host, uint16_t port) {
     if (host_ == host && port_ == port && connected_) {
         return true;
     }
+    endpoint_ready_ = true;
     host_ = host;
     port_ = port;
     closeSocketUnlocked();
@@ -285,7 +315,7 @@ bool IPCEmitter::internalConnect() {
     return true;
 }
 
-bool IPCEmitter::internalSend(const std::string& line) {
+bool IPCEmitter::internalSend(const std::string& line, bool batch) {
     std::lock_guard<std::mutex> lock(socket_mutex_);
     if (!connected_) return false;
     std::string signed_frame;
@@ -296,63 +326,139 @@ bool IPCEmitter::internalSend(const std::string& line) {
     }
     const std::string& frame = auth_key_.empty() ? line : signed_frame;
 
-    size_t total_sent = 0;
-    while (total_sent < frame.size() && running_) {
-        int bytes_sent = ::send(
-            static_cast<
-#ifdef _WIN32
-                SOCKET
-#else
-                int
-#endif
-            >(sock_),
-            frame.c_str() + total_sent,
-            static_cast<int>(frame.size() - total_sent),
-            MSG_NOSIGNAL
-        );
-
-        if (bytes_sent <= 0) {
-            connected_ = false;
-            return false;
-        }
-        total_sent += static_cast<size_t>(bytes_sent);
+    if (!transferExact(frame.size(), [&](size_t offset, size_t remaining) -> int {
+            if (!running_) return -1;
+            return static_cast<int>(::send(sock_, frame.data() + offset,
+                                           static_cast<int>(remaining), MSG_NOSIGNAL));
+        })) {
+        connected_ = false;
+        return false;
     }
-
-    return total_sent == frame.size();
+    if (auth_key_.empty()) return true;
+    const auto proof = signFrame(auth_key_, (batch ? "batch-receipt-v1:" : "receipt-v1:") + signed_frame.substr(0, 64));
+    if (proof.size() != 64) return false;
+    std::string ack(65, '\0');
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    if (!transferExact(ack.size(), [&](size_t offset, size_t remaining) -> int {
+            if (!running_ || std::chrono::steady_clock::now() >= deadline) return -1;
+            return static_cast<int>(::recv(sock_, &ack[offset], static_cast<int>(remaining), 0));
+        })) return false;
+    return ack == proof + "\n";
 }
 
 void IPCEmitter::senderLoop() {
-    auto last_connect_try = std::chrono::steady_clock::now() - std::chrono::seconds(5);
-
     while (running_) {
-        auto item = queue_.popWithTimeout(std::chrono::milliseconds(50));
-        if (!running_) break;
-        if (!item.has_value()) continue;
-
-        std::string line = *item + "\n";
-
-        if (!connected_) {
-            auto now = std::chrono::steady_clock::now();
-            if (std::chrono::duration_cast<std::chrono::milliseconds>(now - last_connect_try).count() >= 500) {
-                last_connect_try = now;
-                internalConnect();
+        std::string line;
+        std::vector<std::string> frames;
+        std::int64_t row = 0;
+        if (outbox_) {
+            try {
+                if (!endpoint_ready_ || !outbox_->oldest(row, frames)) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                    continue;
+                }
+                line = "{\"delivery_batch\":[";
+                for (size_t i = 0; i < frames.size(); ++i) {
+                    if (i) line += ',';
+                    line += frames[i];
+                }
+                line += "]}";
+            } catch (const std::runtime_error& error) {
+                std::clog << error.what() << '\n';
+                std::this_thread::sleep_for(std::chrono::seconds(1));
+                continue;
             }
+        } else {
+            auto item = queue_.popWithTimeout(std::chrono::milliseconds(50));
+            if (!item) continue;
+            line = std::move(*item);
         }
-
-        if (connected_) {
-            if (!internalSend(line)) {
-                closeSocket();
-            }
+        line += '\n';
+        // Keep the head item across reconnection. Producers continue using bounded tryPush.
+        while (running_) {
+            if (internalConnect() && internalSend(line, bool(outbox_))) {
+                if (outbox_ && !outbox_->acknowledge(row)) {
+                    std::clog << "[ipc] failed to retire committed outbox event\n";
+                    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                    continue;
+                }
+                written_ += outbox_ ? frames.size() : 1;
 #ifdef DPI_QA_IPC_WITNESS
-            else std::clog << line;  // Only the synthetic fixture executable enables this.
+                if (outbox_) {
+                    for (const auto& frame : frames) std::clog << frame << '\n';
+                } else std::clog << line;
 #endif
+                break;
+            }
+            closeSocket();
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
         }
     }
 }
 
+std::string IPCEmitter::prepareFrame(const std::string& json_str) {
+    if (json_str.size() > 60000) return {};
+    std::string line = json_str;
+    if (!auth_key_.empty()) {
+        const auto start = line.find_first_not_of(" \r\n\t");
+        if (producer_id_.empty() || start == std::string::npos || line[start] != '{') {
+            return {};
+        }
+        const auto id = producer_id_ + ":" + std::to_string(sequence_.fetch_add(1));
+        const auto next = line.find_first_not_of(" \r\n\t", start + 1);
+        const std::string mode = outbox_ ? "\"durable\":true," : "\"delivery_ack\":true,";
+        line.insert(start + 1, mode + "\"delivery_id\":\"" + id + "\"" +
+                    (next != std::string::npos && line[next] == '}' ? "" : ","));
+    }
+    return line;
+}
+
+void IPCEmitter::persistOffers() {
+    while (auto item = queue_.pop()) {
+        std::vector<std::string> batch;
+        batch.push_back(std::move(*item));
+        while (batch.size() < 256) {
+            auto next = queue_.popWithTimeout(std::chrono::milliseconds(0));
+            if (!next) break;
+            batch.push_back(std::move(*next));
+        }
+        size_t bytes = 0;
+        for (const auto& line : batch) bytes += line.size();
+        if (outbox_->append(batch)) accepted_ += batch.size();
+        else {
+            storage_rejected_ += batch.size();
+            rejected_ += batch.size();
+        }
+        staging_bytes_ -= bytes;
+    }
+}
+
+bool IPCEmitter::offerRawJson(const std::string& json_str) {
+    if (!outbox_) return sendRawJson(json_str);
+    auto line = prepareFrame(json_str);
+    if (running_ && !line.empty()) {
+        const size_t bytes = line.size();
+        const auto reserved = staging_bytes_.fetch_add(bytes);
+        if (reserved <= staging_limit - bytes && queue_.tryPush(std::move(line))) return true;
+        staging_bytes_ -= bytes;
+        ++staging_rejected_;
+    }
+    ++rejected_;
+    return false;
+}
+
 bool IPCEmitter::sendRawJson(const std::string& json_str) {
-    if (!running_) return false;
-    return queue_.tryPush(json_str);
+    auto line = prepareFrame(json_str);
+    if (running_ && !line.empty()) {
+        if (outbox_ ? outbox_->append({line}) : queue_.tryPush(std::move(line))) {
+            ++accepted_;
+            return true;
+        }
+        if (outbox_) ++storage_rejected_;
+        else ++staging_rejected_;
+    }
+    ++rejected_;
+    return false;
 }
 
 void IPCEmitter::emitAppClassified(const FiveTuple& tuple,
@@ -382,7 +488,7 @@ void IPCEmitter::emitAppClassified(const FiveTuple& tuple,
        << "\"reason\":" << (safe_reason.empty() ? "null" : ("\"" + safe_reason + "\""))
        << "}";
 
-    sendRawJson(ss.str());
+    offerRawJson(ss.str());
 }
 
 void IPCEmitter::emitAnomaly(const std::string& type,
@@ -402,7 +508,7 @@ void IPCEmitter::emitAnomaly(const std::string& type,
        << "\"ports_seen\":" << ports_seen
        << "}}";
 
-    sendRawJson(ss.str());
+    offerRawJson(ss.str());
 }
 
 void IPCEmitter::emitStats(const DPIStats& stats, double throughput_bps) {
@@ -415,6 +521,9 @@ void IPCEmitter::emitStats(const DPIStats& stats, double throughput_bps) {
        << "\"total_packets\":" << stats.total_packets.load() << ","
        << "\"total_bytes\":" << stats.total_bytes.load() << ","
        << "\"throughput_bps\":" << std::fixed << std::setprecision(2) << throughput_bps << ","
+       << "\"telemetry_rejected\":" << rejected_.load() << ","
+       << "\"telemetry_completed\":" << written_.load() << ","
+       << "\"telemetry_staging_depth\":" << queue_.size() << ","
        << "\"app_breakdown\":{";
 
     bool first = true;
@@ -444,7 +553,7 @@ void IPCEmitter::emitStats(const DPIStats& stats, double throughput_bps) {
        << "\"dns_tunnel_alerts\":" << stats.dns_tunnel_alerts.load()
        << "}";
 
-    sendRawJson(ss.str());
+    offerRawJson(ss.str());
 }
 
 } // namespace DPI

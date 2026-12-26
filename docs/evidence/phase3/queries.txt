@@ -1,0 +1,33 @@
+SQLite 3.49.1
+10000 flows and events each
+recent flows       rows=  50 mean=  0.790 p95=  1.241 p99=  1.413 ms | SCAN flows USING INDEX idx_flows_first_seen
+deep flow page     rows=  50 mean=  1.206 p95=  1.705 p99=  2.078 ms | SCAN flows USING INDEX idx_flows_first_seen
+recent events      rows=  50 mean=  0.707 p95=  1.060 p99=  1.335 ms | SCAN security_events USING INDEX idx_security_events_created_at
+rare event type    rows=  50 mean=  2.370 p95=  3.673 p99=  3.934 ms | SCAN security_events USING INDEX idx_security_events_created_at
+absent event type  rows=   0 mean=  4.130 p95=  6.324 p99=  6.734 ms | SCAN security_events USING INDEX idx_security_events_created_at
+blocked flows      rows=  50 mean=  2.465 p95=  3.644 p99=  3.721 ms | SCAN b / SEARCH f USING INTEGER PRIMARY KEY (rowid=?) / USE TEMP B-TREE FOR ORDER BY
+all rules          rows= 200 mean=  1.056 p95=  1.642 p99=  1.819 ms | SCAN rules / USE TEMP B-TREE FOR ORDER BY
+100 committed events: 129.1/s, p95 20.64 ms, 41 concurrent reads
+Baseline fixture bytes 2416640
+Temporary index trial
+Indexed fixture bytes 2797568
+blocked flows      rows=  50 mean=  0.769 p95=  1.087 p99=  1.137 ms | SCAN b USING INDEX qa_block_time / SEARCH f USING INTEGER PRIMARY KEY (rowid=?)
+rare event type    rows=  50 mean=  0.717 p95=  1.044 p99=  1.123 ms | SEARCH security_events USING INDEX qa_event_type_time (<expr>=?)
+absent event type  rows=   0 mean=  0.497 p95=  0.735 p99=  0.768 ms | SEARCH security_events USING INDEX qa_event_type_time (<expr>=?)
+100 committed events: 145.0/s, p95 20.16 ms, 46 concurrent reads
+100000 flows and events each
+recent flows       rows=  50 mean=  1.059 p95=  1.585 p99=  2.092 ms | SCAN flows USING INDEX idx_flows_first_seen
+deep flow page     rows=  50 mean=  6.200 p95=  8.606 p99= 11.045 ms | SCAN flows USING INDEX idx_flows_first_seen
+recent events      rows=  50 mean=  0.994 p95=  1.317 p99=  1.528 ms | SCAN security_events USING INDEX idx_security_events_created_at
+rare event type    rows=  50 mean=  2.937 p95=  3.715 p99=  5.051 ms | SCAN security_events USING INDEX idx_security_events_created_at
+absent event type  rows=   0 mean= 38.062 p95= 50.253 p99= 55.362 ms | SCAN security_events USING INDEX idx_security_events_created_at
+blocked flows      rows=  50 mean= 16.694 p95= 20.436 p99= 25.142 ms | SCAN b / SEARCH f USING INTEGER PRIMARY KEY (rowid=?) / USE TEMP B-TREE FOR ORDER BY
+all rules          rows=2000 mean=  5.915 p95=  7.596 p99=  9.114 ms | SCAN rules / USE TEMP B-TREE FOR ORDER BY
+100 committed events: 143.3/s, p95 20.39 ms, 100 concurrent reads
+Baseline fixture bytes 23908352
+Temporary index trial
+Indexed fixture bytes 27684864
+blocked flows      rows=  50 mean=  0.790 p95=  0.980 p99=  1.115 ms | SCAN b USING INDEX qa_block_time / SEARCH f USING INTEGER PRIMARY KEY (rowid=?)
+rare event type    rows=  50 mean=  0.786 p95=  1.066 p99=  1.370 ms | SEARCH security_events USING INDEX qa_event_type_time (<expr>=?)
+absent event type  rows=   0 mean=  0.535 p95=  0.842 p99=  1.105 ms | SEARCH security_events USING INDEX qa_event_type_time (<expr>=?)
+100 committed events: 121.1/s, p95 20.48 ms, 54 concurrent reads

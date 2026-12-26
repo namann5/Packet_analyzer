@@ -150,7 +150,7 @@ bool DPIEngine::initialize() {
         // (Anomaly frames are already emitted via configureTelemetry)
         EventSink::instance().setCallback([this](const std::string& json_str) {
             if (ipc_emitter_ && json_str.find("\"security_alert\"") != std::string::npos) {
-                ipc_emitter_->sendRawJson(json_str);
+                ipc_emitter_->offerRawJson(json_str);
             }
         });
     }
@@ -489,6 +489,11 @@ void DPIEngine::readerThreadLoop(CaptureSource* source) {
             continue;
         }
         
+        if (parsed.is_continuation_fragment) {
+            reject("fragment_requires_reassembly");
+            continue;
+        }
+
         // Process IP packets with TCP/UDP or IPSec (ESP/AH)
         if (!parsed.has_ip || (!parsed.has_tcp && !parsed.has_udp &&
                                parsed.protocol != PacketAnalyzer::Protocol::ESP &&

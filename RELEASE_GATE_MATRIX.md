@@ -1,4 +1,116 @@
-# Release gates, December 18, 2026
+# Release gate matrix
+
+## Phase III candidate `2fda76a2154e749602b29faf284698d67358fed3`
+
+**NO-GO.** [CI](https://github.com/namann5/Packet_analyzer/actions/runs/51925470278) passed 15/17 jobs. Linux and Windows native branch coverage failed. [The endurance workflow](https://github.com/namann5/Packet_analyzer/actions/runs/51925466230) passed 16/18. Linux failed the same threshold. Its Windows coverage job timed out during dashboard tests. The separate CI run completed Windows coverage on this SHA.
+
+| Gate | Decision | Change, evidence and scope |
+|---|---|---|
+| Dependency audit and report export | Pass | Removed image dependencies. [Resolved packages](docs/evidence/phase3/audit.json) and [PDF check](docs/evidence/phase3/report.log). WinAnsi text only. |
+| Authenticated HTTP | Qualified pass | Event reads run off-loop. [Confirmation](docs/evidence/phase3/api-confirmation.jsonl) passed 20/20. [First series](docs/evidence/phase3/api.jsonl) missed one 10-client p95. The original single generator still measured 50.3 ms at 200. |
+| Regression coverage | Blocked | Independent gates enforce all four thresholds. [Coverage counts](TEST_COVERAGE_REPORT.md) show 48.38% and 48.42% native branches against 70%. |
+| Continuous endurance | Passed | Bounded staging and rejection checks. [Hour log](docs/evidence/phase3/hour.jsonl) records 0 rejections. |
+| Recovery | Pass for tested faults | [Crash tests](docs/evidence/phase3/outbox-crashes.log) and [lost receipt](docs/evidence/phase3/lost.log) exercise persistence across interruption. |
+| Overload | Qualified | [Ramp](docs/evidence/phase3/rates.csv) reconciles rejections. 4,350/s held for two minutes. The historical 311-replay case remains unverified. |
+| Native matrix | Complete | [60 configurations](docs/evidence/phase3/replay.csv) with verified forwarded identities. No per-packet latency distribution. |
+| Protocol and enforcement | Limited | [Labeled boundaries](docs/evidence/phase3/detectors.json) and [security checks](SECURITY_AUDIT.md). No IPv6 or reassembly. |
+| Accessibility | Open | [Browser checks](docs/evidence/phase3/browser.log) and visual review. Manual assistive-technology and keyboard acceptance outstanding. |
+| Cross-platform, sanitizers, browsers, capture and installation | Passed individually | [Hosted jobs](docs/evidence/phase3/matrix-hosted.json) cover the tested runner configurations. The full matrix remains blocked. |
+
+[Reproduction and raw evidence](docs/evidence/phase3/README.md) · [Hosted CI](https://github.com/namann5/Packet_analyzer/actions/runs/51925470278) · [Endurance](https://github.com/namann5/Packet_analyzer/actions/runs/51925466230)
+
+## Earlier assessments
+
+## Candidate 009eb0c
+
+Verified revision `009eb0cb6491ee9dedc022b4c41ac057108d3c8d`. Fifteen of sixteen hosted jobs passed. [Exact candidate run](https://github.com/namann5/Packet_analyzer/actions/runs/51771493586).
+
+| Gate | Baseline | Candidate | Target | Status | Evidence | Remaining risk |
+|---|---|---|---|---|---|---|
+| IPC recovery | Accepted events volatile | Producer crash before send, during frame and after commit; 24/24 distinct IDs each | Identity-preserving restart | Pass | outbox-crashes.log | Applies after durable admission |
+| END-01 | Local host interrupted | 3,623.8 continuous seconds and clean drain | 60 minutes | Pass | hour.jsonl and hour.exit | Deployment sizing |
+| Delivery capacity | Earlier hour rejected 4,144,439 offers | Zero rejected in 112-replay hour | Sustain documented test workload | Pass for this run | hour.jsonl | Previous 311-replay rate unverified |
+| PERF | 200-client p95 78 to 101 ms | 51.8 to 57.5 ms | <50 ms | Fail | batch-load-*.jsonl | Tail latency |
+| Coverage | Four thresholds unmet | Four thresholds unmet | Python 85/75; native 80/70 | Fail | coverage JSON | Unexercised paths |
+| Deployment | Live log verifier failed | Live capture, clean install and rollback passed | All mandatory gates | Partial | Hosted jobs | Dependency scan failed |
+| Dependency audit | Pillow finding | Finding persists | Clean audit | Fail | Hosted Dashboard job | No published fix reported |
+| Accessibility | Browser smoke | Three browser engines and keyboard checks | Manual and automated verification | Partial | browser jobs and batch-keyboard.jsonl | Screen-reader validation |
+
+Provisional engineering assessment **83/100** (formal baseline 79). Functional correctness 23/25 for verified enforcement and explicit protocol limits; security 17/20 for tested controls with an open dependency finding; performance 9/15 for improved tails with 200-client p95 misses; reliability 9/10 for durable restart and hour-long recovery with deployment-specific capacity limits; UI/UX 8/10 for three browser engines, keyboard traversal and axe on tested views, with manual screen-reader behavior unverified; code quality 9/10 for exercised sanitizer and build paths; automated coverage 4/5 for reproducible metrics below target; deployment 4/5 for verified live capture and clean-host rollback with a failing release gate. Local development GO. Isolated portfolio demonstration CONDITIONAL GO. Internal beta and production NO-GO.
+
+
+## Phase II hosted verification
+
+Tested revision a9b5d5424998e79dda5666a936df146945bc5c29. [Hosted execution](https://github.com/namann5/Packet_analyzer/actions/runs/51762388473).
+
+| Gate | Baseline | Current | Target | Status | Evidence | Remaining risk |
+|---|---|---|---|---|---|---|
+| Durable IPC | Volatile accepted events | 24/24 unique IDs in each of three forced crashes | Exact identities after restart | Pass for durable admission | outbox-crashes.log | Precommit staging remains volatile |
+| Saturation | 5,999 rejected in burst | 4,144,439 rejected over hour | Sustain offered load | Fail | hour.jsonl | Incomplete monitoring under load |
+| END-01 | Interrupted local windows | 3,602.602 s, exit 0 | 60 continuous minutes | Pass | hour.exit and hour.jsonl | Tested workload only |
+| PERF | Three 200-client p95 misses | Two p95 misses | p95 <50 ms and p99 <200 ms | Fail | phase2-load-*.jsonl | High concurrency |
+| Coverage | Targets unmet | Targets unmet | Python 85/75, native 80/70 | Fail | Local JSON and hosted gcovr | Untested branches |
+| Dependency audit | Baseline passed | Pillow finding | Clean audit | Fail | Dashboard job | Published fix unverified |
+| Live capture | Earlier namespace pass | Verifier decoding error | Complete packet and session assertions | Fail | Live capture job | Corrected harness requires a new run |
+
+Provisional 82/100 versus the formal 79 baseline. Functional correctness 23/25 for verified classification and identity recovery; security 17/20 for access controls with an open dependency finding; performance 9/15 for improved latency with repeated misses; reliability 9/10 for crash recovery and endurance with substantial rejections; UI 7/10 for browser automation with manual accessibility open; code quality 9/10 for sanitizer-backed exercised paths; coverage 4/5 for measured shortfalls; deployment 4/5 for passing rollback and an open capture gate. Local development GO, isolated demonstration CONDITIONAL GO, internal beta and production NO-GO.
+
+
+## Mission 90 candidate
+
+IPC saturation fixture passed exact identity equality with 10,144 accepted, acknowledged and stored events; 5,999 rejected at enqueue. Producer termination, continuous endurance and active dashboard restart remain open. DET-02 passed 50 synthetic replays. REC-02 passed the abrupt-engine test. Working tree on remediation/mission-90-dec24, based on d87db39. See [remediation register](REMEDIATION_PROGRESS.md).
+
+
+## December 24 verification
+
+The complete local Python suite passed 84/84 in 19.25 s with one deprecation warning. Six new HTTP tests exercise analyst provider outage, alert suggestions, empty data and blank input. Coverage reached 1,120/1,413 statements (79.26%) and 276/420 branches (65.71%). The 85% and 75% targets remain open. Application revision d87db39, with local QA-only additions. Evidence: build-final/dec24-suite.xml and build-final/dec24-coverage.json.
+
+END-01 BLOCKED by repeated execution-host interruptions. The December 19 attempt recorded 2,293.719 continuous seconds, 185 replays and 14,245,000 accounted packets. The December 24 retry stopped at 109.25 seconds, nine replays and 693,000 packets (549,054 forwarded and 143,946 blocked). Neither attempt has a process exit record. The dashboard process was absent after the execution server restarted. These windows cannot be combined. A persistent runner must complete one uninterrupted hour. Evidence: build-final/advanced-continuous-soak.jsonl and build-final/endurance-20261224-184124.jsonl.
+
+
+## Candidate verification, 19 December 2026
+
+Tested candidate `d87db3937e397030b3b3148a5f590700767dfbbc`. The change after `2ec7019` only builds the standalone viewer in the coverage workflow. Local measurements used Windows x64, isolated fixtures and SQLite stores. [Hosted execution on d87db39](https://github.com/namann5/Packet_analyzer/actions/runs/50507637704).
+
+**Local development GO. Portfolio demonstration CONDITIONAL GO** with isolated fixtures and disclosure of telemetry and protocol limits. **Internal beta NO-GO. Production NO-GO.**
+
+| ID | Requirement | Reproduce | Actual result | Status | Evidence | Remaining risk |
+|---|---|---|---|---|---|---|
+| PERF-01 | Concurrent stats completes before 400 ms writer lock release | python -m scripts.qa_api_lock_latency | Five trials, 20.4–37.5 ms, previously 411.2–507.7 ms | Pass | advanced-lock-after.jsonl | Other request paths can still stall |
+| PERF-02 | Paced reads p95 <50 ms and p99 <200 ms | python -m scripts.qa_dashboard_workload --seconds 8 | 10 and 50 clients passed both targets. At 100 clients p95 was 54 ms. At 200 clients p99 was 4,375 ms | Fail | advanced-paced-after.jsonl | High-load latency |
+| IPC-01 | Accepted events reach storage with matching identities across loss and saturation | python -m scripts.qa_ipc_delivery build-final/sprint-rc/qa_ipc_sender.exe | Tail marker missing at 120 s. 5,910 enqueue rejections and one full-write identity absent from storage | Fail | advanced-id-evidence.log | No durable acknowledgement |
+| REC-01 | Same live engine resumes telemetry after dashboard restart | python -m scripts.qa_active_recovery build-final/sprint-rc/dpi_engine.exe | One of three repeats resumed in 1.078 s. Two engines exited before delivering resumed telemetry | Fail | advanced-recovery-repeat-{0,1,2}.* | Recovery depends on the remaining replay duration |
+| STORE-01 | Bounded storage error, consistent database, successful retry | python -m pytest dashboard/test_telemetry_sessions.py dashboard/test_api_fixes.py | SQLite page-limit, readonly/unavailable store, overlapping sessions and retry assertions passed | Pass | advanced-junit.xml | Physical disk exhaustion and sudden power loss unverified |
+| DET-01 | Fixture VPN and anomaly labels agree | python -m scripts.qa_detector_boundaries build-final/sprint-rc/dpi_engine.exe | 521 labelled observations, 4 VPN positives and 2 anomaly positives, no FP or FN | Pass | advanced-detectors.json | Synthetic narrow corpus |
+| DET-02 | Continuation fragments cannot supply transport ports | Same command as DET-01 | Noninitial fragment received unrelated UDP ports. Valid IPv6 was rejected as unsupported | Fail | advanced-detectors.json | Fragment flow attribution incorrect |
+| COV-01 | Python >=85% statements and >=75% branches | Python coverage command in TEST_COVERAGE_REPORT.md | 76.36% statements and 59.76% branches | Fail | advanced-final-python.json | Untested failure branches |
+| COV-02 | Native >=80% lines and >=70% branches | Meson b_coverage + gcovr recipe in CI | Linux 3,097/4,418 lines and 3,100/7,789 branches | Fail | advanced-hosted-coverage/native-coverage.json | Different compiler branch models |
+| CI-01 | Cross-platform build, regressions, browser smoke, sanitizers and audit pass | gh run view 50507637704 | 15 of 15 jobs succeeded | Pass | [Hosted execution on d87db39](https://github.com/namann5/Packet_analyzer/actions/runs/50507637704) | Sanitizers cover exercised paths |
+| LIVE-01 | Capture, classify and apply capture-output policy on isolated veth | sudo bash scripts/qa_live_namespace.sh build/dpi_engine <python> | 175/166 received, zero reported drops in either run, 79/0 marked output packets, two signed sessions | Pass | [Hosted execution on d87db39](https://github.com/namann5/Packet_analyzer/actions/runs/50507637704) | Passive capture. 80 offered per run across startup |
+| PKG-01 | Fresh runtime install, checksum, compatible upgrade/rollback and cleanup | Windows clean-host job in .github/workflows/ci.yml | Baseline/upgrade/rollback stored 21/31/52 flows, rules 1/2/2. Integrity ok each stage | Pass | [Hosted execution on d87db39](https://github.com/namann5/Packet_analyzer/actions/runs/50507637704) | Hosted Windows image provides tooling |
+| AUTH-01 | HTTPS auth and protected WebSocket snapshot through Caddy | python -m scripts.qa_proxy_auth <caddy> <openssl> | Anonymous 401, authenticated browser 200, WSS snapshot received | Pass | Local Windows Caddy/browser run | Public deployment and credential lifecycle unverified |
+| AUTH-02 | Operational credential expiry, distribution, revocation and ingress quotas | Review configuration and operational evidence | No demonstrated TTL, active-session revocation, production secret distribution or deployment rate-limit acceptance run | Not Run | SECURITY_AUDIT.md | Deployment owner evidence required |
+
+Local evidence filenames refer to `build-final/`. Windows for local cases, Ubuntu for LIVE-01 and hosted native coverage. No additional hosted authorization is pending. Deployment owner input is required for AUTH-02.
+
+| Category | Score | Basis |
+|---|---:|---|
+| Functional correctness | 22/25 | Stable offline decisions and labelled tests. Continuation fragments receive incorrect flow identities. |
+| Security | 17/20 | Signed sessions, replay checks, negative reader/operator tests and HTTPS/WSS pass. Credential lifecycle and operational ingress limits remain open. |
+| Performance | 8/15 | Writer-lock isolation improved. Concurrent tail latency misses both targets at 200 clients. |
+| Reliability | 8/10 | Isolated storage recovery and deterministic packet accounting pass. Restart and saturated IPC delivery fail. |
+| UI/UX | 7/10 | Three hosted browser smoke jobs pass. Manual accessibility remains open. |
+| Code quality | 9/10 | Cross-platform compilation, static Python checks and hosted sanitizer jobs pass on exercised paths. |
+| Automated coverage | 4/5 | Both languages measured. All four coverage targets remain open. |
+| Deployment | 4/5 | Hosted clean Windows runtime upgrade/rollback and Linux live capture verified. Production deployment controls remain open. |
+| **Total** | **79/100** | Prior assessments were 46, 63, 67, 75 and 80. Against 80, functional correctness and reliability each lose one point, and deployment gains one. |
+
+**REC-02, abrupt engine exit on Windows.** Recovery passed (replacement telemetry at 79 ms, SQLite integrity ok); clean handling failed (unhandled reset in listener cleanup). Reproduce with python -m scripts.qa_engine_crash_recovery <engine> <77000-record replay>. See ADV-07 and build-final/advanced-abrupt-engine.{log,err}.
+
+**PERF-03, client-pool control. Fail.** Across three 200-client trials on Windows, median p99 fell from 4,960.9 ms with a shared generator pool to 132.5 ms with independent clients. Independent-client median p95 was 83.4 ms against 50 ms. The 50-client target also proved intermittent. Commands and per-stage variance are in PERFORMANCE_COMPARISON.md.
+
+### Earlier assessments
+
 
 ## Local sprint candidate
 
@@ -123,3 +235,11 @@ Production verdict **NO-GO**. All local runs used Windows x64, MSVC 19.44 and is
 **Local development GO** on the tested Windows setup. **Portfolio demonstration CONDITIONAL GO** with isolated offline PCAP and demo credentials. **Internal beta NO-GO** pending protected deployment and recovery testing. **Production NO-GO** pending the outstanding release gates.
 
 Using the original weights, provisional score **73/100**. Functional correctness 22/25 (per-ID oracle and full replay), security 16/20 (signed frames and read credentials), performance 7/15 (offline sample), reliability 8/10 (native restart), UI/UX 7/10 (prior browser coverage), code quality 8/10 (Windows ASan), automated coverage 4/5 (measured Python shortfall, native unmeasured), deployment 1/5 (hosted results outstanding). Earlier assessments were 46, 63 and 67.
+
+## December 25 local verification
+
+M90-IPC-ACK-LOSS passed. A loopback fault fixture discarded the first listener receipt after querying SQLite to verify the event had committed. The native sender reconnected; both offered fixture IDs were acknowledged and stored once, with matching identities and SQLite integrity ok. Reproduce with python -m scripts.qa_lost_receipt build-final/mission90/qa_ipc_sender.exe. Artifact: build-final/mission90-lost-receipt.log.
+
+Windows LLVM MinGW/gcovr export measured 3,512/4,974 lines (70.61%) and 2,842/6,805 branches (41.76%). Both candidate targets failed. Snapshot from the offline Debug build, Meson tests, standalone viewer and detector fixture. Additional lost-receipt and engine restart runs occurred after the export. Artifact: build-final/mission90-native-coverage.json. Hosted GCC coverage is pending.
+
+On December 25 the local dashboard process was absent and the endurance harness had no exit record. Last uninterrupted window: 1,342.266 seconds after a 108.906-second sampling gap. All 8,393,000 packets across the complete file were accounted for (6,649,654 forwarded, 1,743,346 blocked). This does not satisfy END-01. The native scaling sweep also stopped partway through the 10-million-record mixed workload; no full-matrix aggregate is reported.

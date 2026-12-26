@@ -71,12 +71,13 @@ async def verify(engine, root):
                     r = await client.post("/api/rules",params=dict(kind="ip",value="192.0.2.77"),
                                           headers={"x-api-token":env["DASH_API_TOKEN"]})
                     r.raise_for_status()
+                    lost_at = time.monotonic()
                     dashboard.terminate()
                     await dashboard.wait()
-                lost_at = time.monotonic()
-                await start()
-                new_session = await wait_flow(session)
-                recovery = time.monotonic()-lost_at
+                    # Restart independently of the stalled client closing its old socket.
+                    await start()
+                    new_session = await wait_flow(session)
+                    recovery = time.monotonic()-lost_at
                 assert any(r["value"]=="192.0.2.77" for r in (await client.get("/api/rules")).json())
                 assert await asyncio.wait_for(child.wait(),180)==0
             output = (root/"engine.log").read_bytes()

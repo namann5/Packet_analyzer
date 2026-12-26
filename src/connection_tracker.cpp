@@ -171,7 +171,7 @@ GlobalConnectionTable::GlobalConnectionTable(size_t num_fps) {
 
 void GlobalConnectionTable::registerTracker(int fp_id, ConnectionTracker* tracker) {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (fp_id < static_cast<int>(trackers_.size())) {
+    if (fp_id >= 0 && static_cast<size_t>(fp_id) < trackers_.size()) {
         trackers_[fp_id] = tracker;
     }
 }

@@ -35,7 +35,7 @@ if __name__ == "__main__":
     # Direct execution puts dashboard/ on sys.path; root-level ai_agent needs
     # the repository root as well.
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from xml.sax.saxutils import escape as xml_escape
+from dashboard.pdf_report import render_pdf
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, Response
@@ -113,6 +113,7 @@ class DashboardState:
         # app_name -> packet count
         self.app_breakdown: dict[str, int] = {}
 
+        self.telemetry = {}
         self.blocked_total: int = 0
         self.blocked_reasons: dict[str, int] = {}
 
@@ -137,15 +138,17 @@ class DashboardState:
         event = self._prepare(event)
         if event is None:
             return None
-        self._persist(event, 1)
+        if self._persist(event, 1) is False:
+            return False
         return self._apply(event)
 
     async def ingest_async(self, event: Any, session_id: int) -> bool | None:
         event = self._prepare(event)
         if event is None:
             return None
-        if event.get("event") in ("security_alert", "anomaly", "app_classified"):
-            await asyncio.to_thread(self._persist, event, session_id)
+        if event.get("durable") is True or event.get("event") in ("security_alert", "anomaly", "app_classified"):
+            if await asyncio.to_thread(self._persist, event, session_id) is False:
+                return False
         return self._apply(event)
 
     @staticmethod
@@ -154,8 +157,13 @@ class DashboardState:
         if not isinstance(event, dict):
             return
 
+        if "delivery_id" in event and (
+            not isinstance(event["delivery_id"], str)
+            or re.fullmatch(r"[0-9a-f]{32}:[0-9]{1,20}", event["delivery_id"]) is None
+        ):
+            return None
         kind = event.get("event")
-        counters = ("total_packets", "total_bytes", "blocked_total", "scan_alerts",
+        counters = ("telemetry_rejected", "telemetry_completed", "telemetry_staging_depth", "total_packets", "total_bytes", "blocked_total", "scan_alerts",
                     "syn_flood_alerts", "dns_tunnel_alerts", "malicious_domain_blocks",
                     "vpn_detections", "vpn_blocks")
         if kind == "stats" or ("total_packets" in event and "total_bytes" in event):
@@ -187,71 +195,88 @@ class DashboardState:
         return event
 
     @staticmethod
-    def _persist(event: dict, db_session_id: int) -> None:
+    def _insert_event(cursor, event, db_session_id):
+        if "delivery_id" in event:
+            cursor.execute(
+                "INSERT INTO telemetry_receipts(delivery_id) VALUES (?) ON CONFLICT(delivery_id) DO NOTHING",
+                (event["delivery_id"],),
+            )
+            if not cursor.rowcount:
+                return False
         kind = event.get("event")
         if kind in ("anomaly", "security_alert"):
-            conn = db_manager.get_db_connection()
+            detail = event.get("detail", {})
+            if isinstance(detail, str):
+                src_ip = event.get("five_tuple", {}).get("src_ip", "")
+            else:
+                src_ip = detail.get("src_ip", event.get("five_tuple", {}).get("src_ip", ""))
+            cursor.execute(
+                "INSERT INTO security_events (session_id, type, src_ip, severity, details_json) VALUES (?, ?, ?, ?, ?)",
+                (
+                    db_session_id,
+                    str(event.get("type") or event.get("alert_type") or "UNKNOWN"),
+                    str(src_ip),
+                    "INFO",
+                    json.dumps(event),
+                ),
+            )
+        elif kind == "app_classified":
+            tuple_data = event.get("five_tuple", {})
+            bval = event.get("bytes", DEFAULT_PACKET_BYTES)
             try:
-                cursor = conn.cursor()
-                detail = event.get("detail", {})
-                if isinstance(detail, str):
-                    src_ip = event.get("five_tuple", {}).get("src_ip", "")
-                else:
-                    src_ip = detail.get("src_ip", event.get("five_tuple", {}).get("src_ip", ""))
+                bval = int(bval)
+            except Exception:
+                bval = DEFAULT_PACKET_BYTES
+            cursor.execute(
+                "INSERT INTO flows (session_id, src_ip, dst_ip, src_port, dst_port, protocol, app, bytes, packets, blocked) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    db_session_id,
+                    str(tuple_data.get("src_ip", "")),
+                    str(tuple_data.get("dst_ip", "")),
+                    int(tuple_data.get("src_port", 0) or 0),
+                    int(tuple_data.get("dst_port", 0) or 0),
+                    str(tuple_data.get("proto", "")),
+                    str(event.get("app", "")),
+                    bval,
+                    1,
+                    int(bool(event.get("blocked", False))),
+                ),
+            )
+            flow_id = cursor.lastrowid
+            if event.get("blocked"):
                 cursor.execute(
-                    "INSERT INTO security_events (session_id, type, src_ip, severity, details_json) VALUES (?, ?, ?, ?, ?)",
-                    (
-                        db_session_id,
-                        str(event.get("type") or event.get("alert_type") or "UNKNOWN"),
-                        str(src_ip),
-                        "INFO",
-                        json.dumps(event),
-                    ),
+                    "INSERT INTO blocked_flows (flow_id, reason) VALUES (?, ?)",
+                    (flow_id, str(event.get("reason", "OTHER"))),
                 )
-                conn.commit()
-            finally:
-                conn.close()
+        elif event.get("durable") is True:
+            cursor.execute("INSERT INTO telemetry_snapshots(delivery_id,payload) VALUES (?,?)",
+                           (event["delivery_id"], json.dumps(event)))
+        return True
 
-        if kind == "app_classified":
-            conn = db_manager.get_db_connection()
-            try:
+    @staticmethod
+    def _persist_batch(events, session_id):
+        conn = db_manager.get_db_connection()
+        try:
+            with conn:
                 cursor = conn.cursor()
-                tuple_data = event.get("five_tuple", {})
-                bval = event.get("bytes", DEFAULT_PACKET_BYTES)
-                try:
-                    bval = int(bval)
-                except Exception:
-                    bval = DEFAULT_PACKET_BYTES
-                cursor.execute(
-                    "INSERT INTO flows (session_id, src_ip, dst_ip, src_port, dst_port, protocol, app, bytes, packets, blocked) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    (
-                        db_session_id,
-                        str(tuple_data.get("src_ip", "")),
-                        str(tuple_data.get("dst_ip", "")),
-                        int(tuple_data.get("src_port", 0) or 0),
-                        int(tuple_data.get("dst_port", 0) or 0),
-                        str(tuple_data.get("proto", "")),
-                        str(event.get("app", "")),
-                        bval,
-                        1,
-                        int(bool(event.get("blocked", False))),
-                    ),
-                )
-                flow_id = cursor.lastrowid
-                if event.get("blocked"):
-                    cursor.execute(
-                        "INSERT INTO blocked_flows (flow_id, reason) VALUES (?, ?)",
-                        (flow_id, str(event.get("reason", "OTHER"))),
-                    )
-                conn.commit()
-            finally:
-                conn.close()
+                return [DashboardState._insert_event(cursor, event, session_id) for event in events]
+        finally:
+            conn.close()
+
+    @staticmethod
+    def _persist(event, db_session_id):
+        if event.get("durable") is True and not event.get("delivery_id"):
+            return False
+        if event.get("durable") is True or event.get("event") in ("anomaly", "security_alert", "app_classified"):
+            return DashboardState._persist_batch([event], db_session_id)[0]
+        return True
 
     def _apply(self, event: dict) -> bool:
         kind = event.get("event")
         # Keep all ring buffer and counter mutations on the calling event loop.
         # Consume engine's aggregate byte statistics if provided (§4.3)
         if kind == "stats" or ("total_packets" in event and "total_bytes" in event):
+            self.telemetry = {key: event[key] for key in ("telemetry_rejected", "telemetry_completed", "telemetry_staging_depth") if key in event}
             if "total_packets" in event:
                 self.total_packets = int(event["total_packets"])
             if "total_bytes" in event:
@@ -361,6 +386,7 @@ class DashboardState:
             "total_bytes": self.total_bytes,
             "throughput_bps": round(self.throughput_bps, 2),
             "app_breakdown": dict(self.app_breakdown),
+            **self.telemetry,
             "blocked_total": self.blocked_total,
             "blocked_reasons": dict(self.blocked_reasons),
             "scan_alerts": self.scan_alerts,
@@ -520,6 +546,15 @@ async def shutdown_ipc_and_children() -> None:
             print(f"[shutdown] warning: failed to terminate child process {getattr(proc, 'pid', proc)}: {exc}")
 
 
+async def _close_engine_writer(writer: asyncio.StreamWriter) -> None:
+    writer.close()
+    try:
+        await writer.wait_closed()
+    except ConnectionError:
+        # The peer can disappear between the last read and transport shutdown.
+        pass
+
+
 async def handle_engine_connection(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
     """Handles an incoming connection from the C++ DPI engine."""
     key = os.getenv("DPI_IPC_KEY", "").encode()
@@ -527,16 +562,22 @@ async def handle_engine_connection(reader: asyncio.StreamReader, writer: asyncio
         "DASH_HOST", "127.0.0.1") not in {"127.0.0.1", "::1", "localhost"}
     if not key:
         if protected:
-            writer.close()
-            await writer.wait_closed()
+            await _close_engine_writer(writer)
             return
         await _consume_engine_frames(reader.read, writer)
         return
     challenge = secrets.token_hex(32).encode()
     sequence = 0
 
+    last_tag = b""
+
+    async def acknowledge(batch=False):
+        receipt = hmac.digest(key, (b"batch-receipt-v1:" if batch else b"receipt-v1:") + last_tag, "sha256").hex().encode()
+        writer.write(receipt + b"\n")
+        await asyncio.wait_for(writer.drain(), timeout=3)
+
     async def verified_frame(_size):
-        nonlocal sequence
+        nonlocal sequence, last_tag
         raw = await reader.readline()
         if not raw:
             return b""
@@ -547,6 +588,7 @@ async def handle_engine_connection(reader: asyncio.StreamReader, writer: asyncio
         expected = hmac.new(key, message, "sha256").hexdigest().encode()
         if not hmac.compare_digest(tag, expected):
             raise ValueError("Invalid telemetry signature")
+        last_tag = tag
         sequence += 1
         return line
 
@@ -560,15 +602,14 @@ async def handle_engine_connection(reader: asyncio.StreamReader, writer: asyncio
         await writer.drain()
         first = await asyncio.wait_for(verified_frame(0), timeout=3)
         if first:
-            await _consume_engine_frames(verified_frame, writer, first)
+            await _consume_engine_frames(verified_frame, writer, first, acknowledge)
     except (ValueError, OSError, TimeoutError, asyncio.IncompleteReadError):
         pass
     finally:
-        writer.close()
-        await writer.wait_closed()
+        await _close_engine_writer(writer)
 
 
-async def _consume_engine_frames(read, writer, first=b"") -> None:
+async def _consume_engine_frames(read, writer, first=b"", acknowledge=None) -> None:
     peer = writer.get_extra_info("peername")
     print(f"[ipc] C++ engine connected from {peer}")
     _active_engine_conns.add(writer)
@@ -596,19 +637,36 @@ async def _consume_engine_frames(read, writer, first=b"") -> None:
                     try:
                         event = json.loads(line)
                         if isinstance(event, dict):
-                            accepted = await state.ingest_async(event, session_id)
-                            if accepted and event.get("event") == "stats":
-                                packets = event.get("total_packets", packets)
-                                dropped = event.get("blocked_total", dropped)
-                            elif accepted and event.get("event") == "app_classified":
-                                packets += 1
-                                dropped += bool(event.get("blocked"))
-                            if accepted and manager._clients and event.get("event") in (
-                                "anomaly",
-                                "app_classified",
-                                "security_alert",
-                            ):
-                                await manager.broadcast(event)
+                            if "delivery_batch" in event:
+                                items = event["delivery_batch"]
+                                if not acknowledge or not isinstance(items, list) or not 1 <= len(items) <= 64:
+                                    return
+                                events = [state._prepare(item) for item in items]
+                                if any(not item or item.get("durable") is not True or not item.get("delivery_id") for item in events):
+                                    return
+                                inserted = await asyncio.to_thread(state._persist_batch, events, session_id)
+                                outcomes = [state._apply(item) if fresh else False for item, fresh in zip(events, inserted)]
+                                await acknowledge(batch=True)
+                            else:
+                                accepted = await state.ingest_async(event, session_id)
+                                if acknowledge and event.get("delivery_ack") is True:
+                                    if accepted is None or not event.get("delivery_id"):
+                                        return
+                                    await acknowledge()
+                                events, outcomes = [event], [accepted]
+                            for event, accepted in zip(events, outcomes):
+                                if accepted and event.get("event") == "stats":
+                                    packets = event.get("total_packets", packets)
+                                    dropped = event.get("blocked_total", dropped)
+                                elif accepted and event.get("event") == "app_classified":
+                                    packets += 1
+                                    dropped += bool(event.get("blocked"))
+                                if accepted and manager._clients and event.get("event") in (
+                                    "anomaly",
+                                    "app_classified",
+                                    "security_alert",
+                                ):
+                                    await manager.broadcast(event)
                     except (ValueError, UnicodeDecodeError, RecursionError):
                         pass
     except (OSError, asyncio.IncompleteReadError):
@@ -714,9 +772,14 @@ class ConnectionManager:
         # Idempotent removal prevents ValueError on concurrent disconnect
         self._clients.discard(ws)
 
-    async def send(self, ws: WebSocket, data: dict) -> bool:
+    async def send(self, ws: WebSocket, data: dict, encoded: str | None = None) -> bool:
         try:
-            await asyncio.wait_for(ws.send_json(data), self._send_timeout)
+            if isinstance(ws, WebSocket) and _protected_dashboard(ws) and not _reader_authenticated(ws):
+                self.disconnect(ws)
+                await asyncio.wait_for(ws.close(code=1008), self._send_timeout)
+                return False
+            operation = ws.send_text(encoded) if encoded is not None and isinstance(ws, WebSocket) else ws.send_json(data)
+            await asyncio.wait_for(operation, self._send_timeout)
             return True
         except Exception:
             self.disconnect(ws)
@@ -727,7 +790,10 @@ class ConnectionManager:
             return False
 
     async def broadcast(self, data: dict) -> None:
-        await asyncio.gather(*(self.send(ws, data) for ws in tuple(self._clients)))
+        clients = tuple(self._clients)
+        if clients:
+            encoded = json.dumps(data, separators=(",", ":"), ensure_ascii=False)
+            await asyncio.gather(*(self.send(ws, data, encoded) for ws in clients))
 
 
 manager = ConnectionManager()
@@ -795,8 +861,29 @@ def _protected_dashboard(scope) -> bool:
         return True
 
 
+def _credential(role: str) -> str:
+    """Resolve a deployment-mounted credential at the point of authorization."""
+    path = os.getenv("DASH_CREDENTIAL_FILE")
+    if path is None:
+        return os.getenv("DASH_READER_PASSWORD" if role == "reader" else "DASH_API_TOKEN", "")
+    try:
+        with open(path, "rb") as stream:
+            raw = stream.read(16385)
+        if len(raw) > 16384:
+            return ""
+        record = json.loads(raw)[role]
+        value = record["secret"]
+        expiry = record["expires_at"]
+        if (not isinstance(value, str) or type(expiry) not in (int, float)
+                or not math.isfinite(expiry) or expiry <= time.time() or record.get("revoked", False)):
+            return ""
+        return value
+    except (OSError, ValueError, TypeError, KeyError, OverflowError):
+        return ""
+
+
 def _reader_authenticated(scope) -> bool:
-    password = os.getenv("DASH_READER_PASSWORD", "")
+    password = _credential("reader")
     scheme, _, value = scope.headers.get("authorization", "").partition(" ")
     if not password or scheme.lower() != "basic":
         return False
@@ -807,17 +894,71 @@ def _reader_authenticated(scope) -> bool:
     return secrets.compare_digest(credentials, b"reader:" + password.encode())
 
 
-@app.middleware("http")
-async def security_headers(request, call_next):
-    if _protected_dashboard(request) and not _reader_authenticated(request):
-        response = Response(status_code=401, headers={"WWW-Authenticate": 'Basic realm="Packet Analyzer"'})
-    else:
-        response = await call_next(request)
-    response.headers["X-Content-Type-Options"] = "nosniff"
-    response.headers["Referrer-Policy"] = "no-referrer"
-    response.headers["X-Frame-Options"] = "DENY"
-    response.headers["Content-Security-Policy"] = "frame-ancestors 'none'; object-src 'none'; base-uri 'self'"
-    return response
+class DashboardHTTPPolicy:
+    headers = {
+        "x-content-type-options": "nosniff",
+        "referrer-policy": "no-referrer",
+        "x-frame-options": "DENY",
+        "content-security-policy": "frame-ancestors 'none'; object-src 'none'; base-uri 'self'",
+    }
+
+    def __init__(self, app, rate=None, max_body=1 << 20):
+        self.app = app
+        self.rate = int(os.getenv("DASH_HTTP_RATE", "1200")) if rate is None else rate
+        if self.rate < 1:
+            raise ValueError("DASH_HTTP_RATE must be positive")
+        self.max_body = max_body
+        self.tokens = float(self.rate)
+        self.updated = time.monotonic()
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        request = Request(scope)
+        async def send_headers(message):
+            if message["type"] == "http.response.start":
+                from starlette.datastructures import MutableHeaders
+                MutableHeaders(scope=message).update(self.headers)
+            await send(message)
+
+        now = time.monotonic()
+        self.tokens = min(self.rate, self.tokens + (now-self.updated)*self.rate)
+        self.updated = now
+        if self.tokens < 1:
+            return await Response(status_code=429, headers={"Retry-After": "1"})(scope, receive, send_headers)
+        self.tokens -= 1
+        if _protected_dashboard(request) and not _reader_authenticated(request):
+            return await Response(status_code=401, headers={"WWW-Authenticate": 'Basic realm="Packet Analyzer"'})(scope, receive, send_headers)
+        length = request.headers.get("content-length")
+        if length is not None and (not length.isascii() or not length.isdigit() or len(length) > 16):
+            return await Response(status_code=400)(scope, receive, send_headers)
+        if length and int(length) > self.max_body:
+            return await Response(status_code=413)(scope, receive, send_headers)
+        if request.method in {"POST", "PATCH", "PUT", "DELETE"} or "transfer-encoding" in request.headers or (length and int(length)):
+            body = bytearray()
+            while True:
+                message = await receive()
+                if message["type"] == "http.disconnect":
+                    return
+                chunk = message.get("body", b"")
+                if len(body) + len(chunk) > self.max_body:
+                    return await Response(status_code=413)(scope, receive, send_headers)
+                body.extend(chunk)
+                if not message.get("more_body"):
+                    break
+            original_receive = receive
+            available = True
+            async def replay():
+                nonlocal available
+                if available:
+                    available = False
+                    return {"type": "http.request", "body": bytes(body), "more_body": False}
+                return await original_receive()
+            receive = replay
+        await self.app(scope, receive, send_headers)
+
+
+app.add_middleware(DashboardHTTPPolicy)
 
 _cors_origins = [o.strip() for o in os.getenv("DASH_CORS_ORIGINS", "http://127.0.0.1:8000,http://localhost:8000,http://127.0.0.1:5173,http://localhost:5173").split(",") if o.strip()]
 app.add_middleware(
@@ -882,7 +1023,10 @@ async def get_events(
     src_ip: Optional[str] = Query(None),
 ) -> list[dict[str, Any]]:
     """Recent anomaly/security events from the database with filters."""
-    return db_manager.get_recent_events(limit=limit, offset=offset, event_type=type, src_ip=src_ip)
+    # Open, query and close on the same worker, including any SQLite lock wait.
+    return await asyncio.to_thread(
+        db_manager.get_recent_events, limit=limit, offset=offset, event_type=type, src_ip=src_ip
+    )
 
 
 VALID_RULE_KINDS = {"ip", "domain", "app"}
@@ -891,7 +1035,7 @@ DISALLOWED_VALUE_RE = re.compile(r"[|&;$`<>'\"\\]")
 
 
 def _require_rule_auth(request: Request) -> None:
-    token = os.getenv("DASH_API_TOKEN", "").strip()
+    token = _credential("operator").strip()
     if not token:
         raise HTTPException(status_code=503, detail="Configure DASH_API_TOKEN to manage rules")
     provided = request.headers.get("x-api-token", "").strip()
@@ -1514,236 +1658,29 @@ def _render_html_report() -> str:
 
 @app.get("/api/report")
 async def export_report(format: Literal["html", "pdf"] = "html"):
-    """
-    Export a snapshot report.
-    ?format=html  → HTML file download
-    ?format=pdf   → PDF file download (requires reportlab)
-    """
-    html_content = _render_html_report()
-
+    """Download the current dashboard snapshot as HTML or PDF."""
     if format == "pdf":
-        try:
-            from io import BytesIO
+        snap = state.stats_snapshot()
+        summary = [
+            ("Total Packets", f"{snap['total_packets']:,}"),
+            ("Total Bytes", f"{_fmt_bytes(snap['total_bytes'])} ({snap['total_bytes']:,} B)"),
+            ("Throughput", f"{_fmt_bps(snap['throughput_bps'])} ({snap['throughput_bps']:,.0f} bps)"),
+            ("Blocked Total", snap["blocked_total"]),
+            ("Port Scan Alerts", snap["scan_alerts"]),
+            ("SYN Flood Alerts", snap["syn_flood_alerts"]),
+            ("DNS Tunnel Alerts", snap["dns_tunnel_alerts"]),
+            ("Malicious Blocks", snap["malicious_domain_blocks"]),
+            ("VPN Detections", snap["vpn_detections"]),
+            ("VPN Blocks", snap["vpn_blocks"]),
+        ]
+        alerts = [_summarize_alert_event(ev) for ev in list(state.events)[:25]]
+        return Response(
+            content=render_pdf(summary, alerts, snap["app_breakdown"], snap["blocked_reasons"], VPN_ACTION),
+            media_type="application/pdf",
+            headers={"Content-Disposition": "attachment; filename=dpi_report.pdf"},
+        )
 
-            from reportlab.lib import colors
-            from reportlab.lib.pagesizes import A4
-            from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
-            from reportlab.platypus import (
-                Paragraph,
-                SimpleDocTemplate,
-                Spacer,
-                Table,
-                TableStyle,
-            )
-
-            snap = state.stats_snapshot()
-            buf = BytesIO()
-            doc = SimpleDocTemplate(
-                buf,
-                pagesize=A4,
-                leftMargin=36,
-                rightMargin=36,
-                topMargin=36,
-                bottomMargin=36,
-            )
-            styles = getSampleStyleSheet()
-            title_style = ParagraphStyle(
-                "EnterpriseTitle",
-                parent=styles["Title"],
-                textColor=colors.HexColor("#0f172a"),
-                fontSize=18,
-                spaceAfter=4,
-            )
-            heading_style = ParagraphStyle(
-                "EnterpriseHeading",
-                parent=styles["Heading2"],
-                textColor=colors.HexColor("#1f6feb"),
-                fontSize=12,
-                spaceBefore=10,
-                spaceAfter=6,
-            )
-            story = []
-
-            story.append(Paragraph("Packet Analyzer Pro — DPI Report", title_style))
-            story.append(
-                Paragraph(
-                    f"Generated: {time.strftime('%Y-%m-%d %H:%M:%S')} &nbsp;|&nbsp; "
-                    f"VPN Policy: {xml_escape(VPN_ACTION.upper())}",
-                    styles["Normal"],
-                )
-            )
-            story.append(Spacer(1, 14))
-
-            story.append(Paragraph("Stage 01–04 Telemetry Summary", heading_style))
-            summary_rows = [
-                ["Metric", "Value", "Metric", "Value"],
-                [
-                    "Total Packets",
-                    f"{snap['total_packets']:,}",
-                    "Port Scan Alerts",
-                    str(snap["scan_alerts"]),
-                ],
-                [
-                    "Total Bytes",
-                    f"{_fmt_bytes(snap['total_bytes'])} ({snap['total_bytes']:,} B)",
-                    "SYN Flood Alerts",
-                    str(snap["syn_flood_alerts"]),
-                ],
-                [
-                    "Throughput",
-                    f"{_fmt_bps(snap['throughput_bps'])} ({snap['throughput_bps']:,.0f} bps)",
-                    "DNS Tunnel Alerts",
-                    str(snap["dns_tunnel_alerts"]),
-                ],
-                [
-                    "Blocked Total",
-                    f"{snap['blocked_total']:,}",
-                    "Malicious Blocks",
-                    str(snap["malicious_domain_blocks"]),
-                ],
-                [
-                    "VPN Detections",
-                    str(snap["vpn_detections"]),
-                    "VPN Blocks",
-                    str(snap["vpn_blocks"]),
-                ],
-            ]
-            summary_table = Table(summary_rows, colWidths=[115, 145, 115, 145])
-            summary_table.setStyle(
-                TableStyle(
-                    [
-                        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#131a26")),
-                        ("TEXTCOLOR", (0, 0), (-1, 0), colors.whitesmoke),
-                        ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
-                        ("FONTSIZE", (0, 0), (-1, -1), 9),
-                        ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#cbd5e1")),
-                        ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#f8fafc")]),
-                        ("PADDING", (0, 0), (-1, -1), 6),
-                    ]
-                )
-            )
-            story.append(summary_table)
-            story.append(Spacer(1, 12))
-
-            story.append(Paragraph("Recent Security Alerts", heading_style))
-            recent_events = list(state.events)[:25]
-            if recent_events:
-                ev_table_rows = [["Time", "Type", "Action", "Detail"]]
-                for ev in recent_events:
-                    ts_str, atype, action, detail_text = _summarize_alert_event(ev)
-                    ev_table_rows.append(
-                        [
-                            ts_str,
-                            atype,
-                            action,
-                            Paragraph(xml_escape(detail_text[:120]), styles["Normal"]),
-                        ]
-                    )
-                ev_table = Table(ev_table_rows, colWidths=[60, 95, 65, 300])
-                ev_table.setStyle(
-                    TableStyle(
-                        [
-                            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#131a26")),
-                            ("TEXTCOLOR", (0, 0), (-1, 0), colors.whitesmoke),
-                            ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
-                            ("FONTSIZE", (0, 0), (-1, -1), 8.5),
-                            ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#cbd5e1")),
-                            ("VALIGN", (0, 0), (-1, -1), "TOP"),
-                            ("PADDING", (0, 0), (-1, -1), 5),
-                        ]
-                    )
-                )
-                story.append(ev_table)
-            else:
-                story.append(
-                    Paragraph("No security alerts recorded during this session.", styles["Normal"])
-                )
-            story.append(Spacer(1, 12))
-
-            story.append(Paragraph("Application Breakdown", heading_style))
-            app_items = sorted(snap["app_breakdown"].items(), key=lambda x: -x[1])
-            if app_items:
-                total_app_pkts = max(1, sum(c for _, c in app_items))
-                app_rows = [["Application", "Packets", "Share"]]
-                for app_name, count in app_items:
-                    app_rows.append(
-                        [
-                            str(app_name),
-                            f"{count:,}",
-                            f"{(count / total_app_pkts) * 100:.1f}%",
-                        ]
-                    )
-                app_table = Table(app_rows, colWidths=[260, 130, 130])
-                app_table.setStyle(
-                    TableStyle(
-                        [
-                            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#131a26")),
-                            ("TEXTCOLOR", (0, 0), (-1, 0), colors.whitesmoke),
-                            ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
-                            ("FONTSIZE", (0, 0), (-1, -1), 9),
-                            ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#cbd5e1")),
-                            ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#f8fafc")]),
-                            ("PADDING", (0, 0), (-1, -1), 5),
-                        ]
-                    )
-                )
-                story.append(app_table)
-            else:
-                story.append(
-                    Paragraph("No application traffic recorded yet.", styles["Normal"])
-                )
-            story.append(Spacer(1, 12))
-
-            story.append(Paragraph("Blocked Traffic by Reason", heading_style))
-            blocked_items = sorted(snap["blocked_reasons"].items(), key=lambda x: -x[1])
-            if blocked_items:
-                total_blk = max(1, sum(c for _, c in blocked_items))
-                blk_rows = [["Reason", "Count", "Share"]]
-                for reason, count in blocked_items:
-                    blk_rows.append(
-                        [
-                            str(reason),
-                            f"{count:,}",
-                            f"{(count / total_blk) * 100:.1f}%",
-                        ]
-                    )
-                blk_table = Table(blk_rows, colWidths=[260, 130, 130])
-                blk_table.setStyle(
-                    TableStyle(
-                        [
-                            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#131a26")),
-                            ("TEXTCOLOR", (0, 0), (-1, 0), colors.whitesmoke),
-                            ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
-                            ("FONTSIZE", (0, 0), (-1, -1), 9),
-                            ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#cbd5e1")),
-                            ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#f8fafc")]),
-                            ("PADDING", (0, 0), (-1, -1), 5),
-                        ]
-                    )
-                )
-                story.append(blk_table)
-            else:
-                story.append(
-                    Paragraph("No blocked traffic recorded.", styles["Normal"])
-                )
-
-            doc.build(story)
-            pdf_bytes = buf.getvalue()
-
-            return Response(
-                content=pdf_bytes,
-                media_type="application/pdf",
-                headers={
-                    "Content-Disposition": "attachment; filename=dpi_report.pdf"
-                },
-            )
-
-        except ImportError:
-            return Response(
-                content="reportlab not installed. Run: pip install reportlab",
-                status_code=500,
-            )
-
+    html_content = _render_html_report()
     # Default: HTML
     return Response(
         content=html_content,

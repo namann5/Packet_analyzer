@@ -38,6 +38,9 @@ async def run(engine, capture, minutes, directory):
                  "uvicorn.run(server.app,host='127.0.0.1',port=int(sys.argv[3]),log_level='warning')")
     url = f"http://127.0.0.1:{http_port}/api/stats"
     auth = {"Authorization": "Basic " + base64.b64encode(f"reader:{password}".encode()).decode()}
+    spool = directory / "outbox.sqlite"
+    env.update(DPI_IPC_OUTBOX=str(spool), DPI_IPC_OUTBOX_MIB="4")
+    accepted_total = rejected_total = 0
     start = time.monotonic()
     window_start = previous_sample = start
     cycles = snapshots = 0
@@ -64,8 +67,8 @@ async def run(engine, capture, minutes, directory):
                                               extra_headers=auth, max_queue=1) as ws:
                     child = await asyncio.create_subprocess_exec(str(engine), str(capture),
                         str(directory/"out.pcap"), "--ipc-port", str(ipc_port),
-                        "--block-app", "YouTube", env=env, stdout=asyncio.subprocess.PIPE)
-                    output, _ = await asyncio.wait_for(child.communicate(), 90)
+                        "--block-app", "YouTube", env=env, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+                    output, errors = await asyncio.wait_for(child.communicate(), 90)
                     assert child.returncode == 0, output[-800:]
                     def counter(label):
                         return int(re.search(re.escape(label) + rb":\s*(\d+)", output)[1])
@@ -84,6 +87,22 @@ async def run(engine, capture, minutes, directory):
                 with closing(sqlite3.connect(database)) as db:
                     sessions, flows = (db.execute("SELECT COUNT(*) FROM "+table).fetchone()[0]
                                        for table in ("capture_sessions", "flows"))
+                counts = re.search(rb"accepted=(\d+) rejected=(\d+) completed_deliveries=(\d+)", errors)
+                assert counts, errors[-800:]
+                causes = re.search(rb"staging_rejected=(\d+) storage_rejected=(\d+)", errors)
+                assert causes, errors[-800:]
+                stage_rejections, storage_rejections = map(int, causes.groups())
+                assert stage_rejections + storage_rejections == int(counts[2])
+                accepted_total += int(counts[1])
+                rejected_total += int(counts[2])
+                with closing(sqlite3.connect(database)) as db:
+                    db.execute("ATTACH DATABASE ? AS spool", (str(spool),))
+                    pending = db.execute("SELECT COUNT(*) FROM spool.pending").fetchone()[0]
+                    saved = db.execute("SELECT COUNT(*) FROM telemetry_receipts").fetchone()[0]
+                    overlap = db.execute("SELECT COUNT(*) FROM spool.pending WHERE json_extract(frame,'$.delivery_id') IN (SELECT delivery_id FROM telemetry_receipts)").fetchone()[0]
+                    assert accepted_total == pending + saved - overlap, (accepted_total, pending, saved, overlap)
+                    integrity = db.execute("PRAGMA quick_check").fetchone()[0]
+                    assert integrity == "ok"
                 proc = psutil.Process(dashboard.pid)
                 usage = proc.cpu_times()
                 cycles += 1
@@ -93,18 +112,56 @@ async def run(engine, capture, minutes, directory):
                     window_start = now
                     restarted = False
                 previous_sample = now
-                print(json.dumps(dict(seconds=now-start, sample_gap=gap, continuous_seconds=now-window_start, engine_runs=cycles,
+                print(json.dumps(dict(accepted=accepted_total, rejected=rejected_total, stored=saved, pending=pending, awaiting_retirement=overlap, integrity=integrity, seconds=now-start, sample_gap=gap, continuous_seconds=now-window_start, engine_runs=cycles,
+                      stage_rejections=stage_rejections, storage_rejections=storage_rejections,
                       ws_snapshots=snapshots, sessions=sessions, flows=flows, db_bytes=database.stat().st_size,
                       dashboard_pid=dashboard.pid, dashboard_rss=proc.memory_info().rss,
                       dashboard_handles=proc.num_handles() if os.name=="nt" else proc.num_fds(),
                       dashboard_cpu_seconds=usage.user+usage.system, api_ms=latency, packets=total_packets,
                       forwarded=total_forwarded, blocked=total_blocked)), flush=True)
-                if not restarted and now-window_start >= minutes*30:
+                if not restarted and minutes*30 <= now-window_start < minutes*60:
                     dashboard.terminate()
                     await dashboard.wait()
                     dashboard = None
                     restarted = True
                 await asyncio.sleep(1)
+            # Append a marker after the last replay and require its authenticated receipt.
+            # FIFO order makes this an explicit deadline for every prior pending row.
+            sender = engine.with_name("qa_ipc_sender" + engine.suffix)
+            child = await asyncio.create_subprocess_exec(str(sender), str(ipc_port), env=env,
+                stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+            marker = 2000000000
+            async with asyncio.timeout(600):
+                # A full database may temporarily refuse admission. Keep counting these offers.
+                while True:
+                    child.stdin.write(f"{marker} 1\n".encode())
+                    await child.stdin.drain()
+                    mask = (await child.stdout.readline()).strip()
+                    if mask == b"1":
+                        accepted_total += 1
+                        break
+                    assert mask == b"0", mask
+                    rejected_total += 1
+                    # Consume a confirmation so a full stderr pipe cannot stall the drainer.
+                    assert await child.stderr.readline()
+                while True:
+                    line = await child.stderr.readline()
+                    assert line, "drainer exited before marker receipt"
+                    if line.startswith(b"{") and json.loads(line).get("fixture_id") == marker:
+                        break
+                child.stdin.close()
+                await child.communicate()
+                assert child.returncode == 0
+            with closing(sqlite3.connect(database)) as db:
+                db.execute("ATTACH DATABASE ? AS spool", (str(spool),))
+                pending = db.execute("SELECT COUNT(*) FROM spool.pending").fetchone()[0]
+                saved = db.execute("SELECT COUNT(*) FROM telemetry_receipts").fetchone()[0]
+                assert saved == accepted_total and pending == 0, (saved, accepted_total, pending)
+                assert db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+            print(json.dumps(dict(event="drained", accepted=accepted_total, stored=saved,
+                                  rejected=rejected_total, pending=pending, integrity="ok")), flush=True)
+            if rejected_total:
+                raise RuntimeError(f"Endurance rejected {rejected_total} telemetry offers")
     finally:
         for process in (child, dashboard):
             if process and process.returncode is None:

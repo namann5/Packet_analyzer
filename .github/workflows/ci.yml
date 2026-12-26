@@ -141,22 +141,46 @@ jobs:
           }
 
   native-coverage:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      CC: gcc
+      CXX: g++
+      CXXFLAGS: ${{ matrix.os == 'windows-latest' && '-D_WIN32_WINNT=0x0A00' || '' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: pip install meson ninja gcovr -r dashboard/requirements.txt
+      - run: pip install meson ninja gcovr psutil -r dashboard/requirements.txt
       - run: meson setup build --buildtype=debug -Dsqlite=true -Db_coverage=true
       - run: meson compile -C build
-      - run: meson test -C build --num-processes 1 --print-errorlogs
+      - run: python -m scripts.qa_runner meson test -C build --num-processes 1 --print-errorlogs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: test-timings-${{ matrix.os }}
+          path: |
+            runner.jsonl
+            build/meson-logs/testlog.txt
       - run: build/packet_analyzer test_dpi.pcap
-      - run: gcovr --root . --filter 'src/' --filter 'include/' --exclude 'src/test_track_b\.cpp' --json-summary native-coverage.json build
+      - run: python -m scripts.qa_rule_failures build
+      - run: python -m scripts.qa_detector_boundaries build/dpi_engine${{ runner.os == 'Windows' && '.exe' || '' }}
+      - run: python -m scripts.qa_lost_receipt build/qa_ipc_sender${{ runner.os == 'Windows' && '.exe' || '' }}
+      - run: python -m scripts.qa_outbox_recovery build/qa_ipc_sender${{ runner.os == 'Windows' && '.exe' || '' }}
+      - run: gcovr --root . --filter 'src/' --filter 'include/' --exclude 'src/test_track_b\.cpp' --json-summary native-coverage.json --json native-details.json build
+      - run: python -m scripts.qa_branch_inventory native-details.json missed.json
       - uses: actions/upload-artifact@v4
         with:
-          name: native-coverage
-          path: native-coverage.json
+          name: native-coverage-${{ matrix.os }}
+          path: |
+            native-coverage.json
+            native-details.json
+            missed.json
+      - run: python -m scripts.qa_coverage_gate native-coverage.json
 
   # Track A: live capture requires libpcap - build separately on Linux.
   build-live-capture:
@@ -210,8 +234,12 @@ jobs:
           UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
           TSAN_OPTIONS: halt_on_error=1
   dashboard:
-    name: Dashboard (Python)
-    runs-on: ubuntu-latest
+    name: Dashboard (Python, ${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -232,4 +260,10 @@ jobs:
         run: |
           python -m coverage run --branch --source=dashboard,ai_agent --omit='*/test_*.py' -m pytest dashboard tests test_m5_harness.py
           python -m coverage report -m
-          python -m pip_audit -r dashboard/requirements.txt
+          python -m coverage json -o python-coverage.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: python-coverage-${{ matrix.os }}
+          path: python-coverage.json
+      - run: python -m pip_audit -r dashboard/requirements.txt
+      - run: python -m scripts.qa_coverage_gate python-coverage.json

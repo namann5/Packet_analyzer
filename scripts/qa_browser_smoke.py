@@ -31,13 +31,23 @@ def smoke(port):
                 })""")
                 assert isinstance(snapshot["total_packets"], int)
                 expect(page.locator("#pkt-tbody")).to_contain_text("No packets captured")
+                empty = page.locator("#pkt-empty-row .empty-state-box")
+                assert empty.evaluate("el => el.getBoundingClientRect().right <= innerWidth && el.scrollWidth <= el.clientWidth")
                 page.locator("#tab-charts").focus()
                 page.keyboard.press("ArrowRight")
                 expect(page.locator("#tab-map")).to_be_focused()
                 expect(page.locator("#panel-map")).to_contain_text("unavailable offline")
-                page.locator("#tab-charts").click()
+                page.keyboard.press("ArrowLeft")
+                expect(page.locator("#tab-charts")).to_be_focused()
+                expect(page.locator("#tab-charts")).to_have_attribute("aria-selected", "true")
+                expect(page.locator("#hdr-capture-badge")).to_have_attribute("aria-live", "polite")
                 page.locator("#btn-pause").click()
                 expect(page.locator("#btn-pause")).to_have_attribute("aria-pressed", "true")
+                page.evaluate("updateThroughputChart(2000); updateThroughputChart(1000)")
+                expect(page.locator("#throughput-svg")).to_have_accessible_name(
+                    "Throughput over 30 seconds. Current 1.0 Kbps. Peak 2.0 Kbps.")
+                if os.getenv("QA_SCREENSHOTS"):
+                    page.screenshot(path=str(Path(os.environ["QA_SCREENSHOTS"]) / f"{name}-{width}.png"))
                 if os.getenv("QA_AXE"):
                     page.add_script_tag(path=os.environ["QA_AXE"])
                     violations = page.evaluate("""async () => (await axe.run(document, {
@@ -47,7 +57,7 @@ def smoke(port):
                 assert not errors, errors
                 print(name, width, "passed", flush=True)
             except Exception:
-                artifacts = Path("build-browser-evidence")
+                artifacts = Path(os.getenv("QA_SCREENSHOTS", "build-browser-evidence"))
                 artifacts.mkdir(exist_ok=True)
                 page.screenshot(path=str(artifacts / f"{name}-{width}.png"))
                 context.tracing.stop(path=str(artifacts / f"{name}-{width}.zip"))

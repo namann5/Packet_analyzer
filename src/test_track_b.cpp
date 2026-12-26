@@ -13,6 +13,14 @@
 #include "events.h"
 #include "packet_parser.h"
 #include "thread_safe_queue.h"
+#include "rule_manager.h"
+#include "connection_tracker.h"
+#include "telemetry_outbox.h"
+#include "ipc_transfer.h"
+#include "ipc_emitter.h"
+#ifdef HAVE_BUNDLED_SQLITE
+#include <sqlite3.h>
+#endif
 
 using namespace DPI;
 
@@ -531,7 +539,273 @@ static void testQueueShutdown() {
     CHECK(!consumer.get());
 }
 
+static void testRuleRoundTrip() {
+    namespace fs = std::filesystem;
+    auto directory = fs::temp_directory_path() / ("dpi-rules-" + std::to_string(std::random_device{}()));
+    if (!fs::create_directory(directory)) {
+        CHECK(false);
+        return;
+    }
+    const auto path = (directory / "rules.txt").string();
+    RuleManager source;
+    CHECK(!source.loadRules(path));
+    source.blockIP("192.0.2.1");
+    source.blockApp(AppType::YOUTUBE);
+    source.blockPort(443);
+    source.blockDomain("*.example.org");
+    source.blockDomain("exact.test");
+    CHECK(source.saveRules(path));
+    RuleManager rules;
+    CHECK(rules.loadRules(path));
+    CHECK(rules.getBlockedIPs() == std::vector<std::string>{"192.0.2.1"});
+    CHECK(rules.getBlockedApps() == std::vector<AppType>{AppType::YOUTUBE});
+    CHECK(rules.isDomainBlocked("example.org"));
+    CHECK(!rules.isDomainBlocked("notexample.org"));
+    CHECK(rules.isDomainBlocked("exact.test"));
+    auto decision = [&] { return rules.shouldBlock(0x010200c0, 443, AppType::YOUTUBE, "a.example.org"); };
+    using Reason = RuleManager::BlockReason;
+    CHECK(decision() && decision()->type == Reason::BLOCK_IP);
+    rules.unblockIP("192.0.2.1");
+    CHECK(decision() && decision()->type == Reason::BLOCK_PORT);
+    rules.unblockPort(443);
+    CHECK(decision() && decision()->type == Reason::BLOCK_APP);
+    rules.unblockApp(AppType::YOUTUBE);
+    CHECK(decision() && decision()->type == Reason::BLOCK_DOMAIN);
+    rules.unblockDomain("*.example.org");
+    CHECK(!decision());
+    rules.unblockDomain("exact.test");
+    CHECK(rules.getBlockedDomains().empty());
+    source.clearAll();
+    CHECK(!source.shouldBlock(0x010200c0, 443, AppType::YOUTUBE, "example.org"));
+    fs::remove(path);
+    fs::remove(directory);
+}
+
+static void testFlowLifecycle() {
+    ConnectionTracker tracker(0, 2);
+    GlobalConnectionTable table(2);
+    table.registerTracker(-1, &tracker);
+    table.registerTracker(2, &tracker);
+    table.registerTracker(0, &tracker);
+    FiveTuple a{1, 2, 123, 443, 6}, b{1, 3, 321, 443, 6}, c{1, 4, 320, 53, 17};
+    auto first = tracker.getOrCreateConnection(a);
+    CHECK(first == tracker.getOrCreateConnection(a));
+    CHECK(first == tracker.getConnection(a.reverse()));
+    tracker.updateConnection(first, 125, true);
+    tracker.updateConnection(first, 1024, false);
+    CHECK(first->bytes_out == 125 && first->bytes_in == 1024);
+    tracker.classifyConnection(first, AppType::YOUTUBE, "example.org");
+    tracker.classifyConnection(first, AppType::YOUTUBE, "ignored.test");
+    CHECK(tracker.getStats().classified_connections == 1);
+    tracker.blockConnection(first);
+    tracker.blockConnection(first);
+    CHECK(first->action == PacketAction::DROP && tracker.getStats().blocked_connections == 1);
+    auto second = tracker.getOrCreateConnection(b);
+    tracker.classifyConnection(second, AppType::YOUTUBE, "test.org");
+    auto stats = table.getGlobalStats();
+    CHECK(stats.total_active_connections == 2 && stats.app_distribution[AppType::YOUTUBE] == 2);
+    CHECK(stats.top_domains.size() == 2);
+    CHECK(table.generateReport().find("example.org") != std::string::npos);
+    first->last_seen -= std::chrono::seconds(60);
+    tracker.getOrCreateConnection(c);
+    CHECK(!tracker.getConnection(a) && tracker.getConnection(b) == second);
+    CHECK(tracker.getAllConnections().size() == 2);
+    tracker.closeConnection(b);
+    CHECK(tracker.cleanupStale() == 1 && !tracker.getConnection(b));
+    tracker.getConnection(c)->last_seen -= std::chrono::seconds(600);
+    CHECK(tracker.cleanupStale() == 1);
+    tracker.getOrCreateConnection(a);
+    tracker.clear();
+    CHECK(tracker.getActiveCount() == 0 && table.getGlobalStats().total_connections_seen == 4);
+}
+
+static void testParserBoundaries() {
+    using namespace PacketAnalyzer;
+    RawPacket raw{};
+    ParsedPacket parsed{};
+    raw.data.resize(54);
+    raw.data[12] = 8;
+    raw.data[14] = 0x45;
+    raw.data[17] = 40;
+    raw.data[23] = 6;
+    raw.data[46] = 0x50;
+    CHECK(PacketParser::parse(raw, parsed) && parsed.has_tcp);
+    raw.data[21] = 1;
+    CHECK(PacketParser::parse(raw, parsed) && parsed.is_continuation_fragment);
+    CHECK(!parsed.has_tcp && !parsed.has_udp && !parsed.payload_data);
+    raw.data[21] = 0;
+    raw.data[23] = 1;
+    CHECK(PacketParser::parse(raw, parsed) && parsed.has_ip && !parsed.has_tcp && !parsed.has_udp);
+    raw.data[23] = 6;
+    const auto seed = raw.data;
+    for (size_t n = 0; n < seed.size(); ++n) {
+        raw.data.assign(seed.begin(), seed.begin() + n);
+        CHECK(!PacketParser::parse(raw, parsed));
+    }
+    // Deterministic mutation corpus for sanitizer runs. Never reuse a prior payload.
+    std::mt19937 rng(7716);
+    for (int i = 0; i < 4096; ++i) {
+        raw.data = seed;
+        raw.data.resize(14 + rng() % 100);
+        if (raw.data.size() > 23) raw.data[23] = i % 2 ? 6 : 17;
+        raw.data[rng() % raw.data.size()] = static_cast<uint8_t>(rng());
+        if (!PacketParser::parse(raw, parsed)) continue;
+        CHECK(!(parsed.has_tcp && parsed.has_udp));
+        if (parsed.is_continuation_fragment) CHECK(!parsed.has_tcp && !parsed.has_udp);
+        if (parsed.payload_length) {
+            CHECK(parsed.payload_length <= raw.data.size());
+            CHECK(parsed.payload_data == raw.data.data() + (raw.data.size() - parsed.payload_length));
+        } else CHECK(!parsed.payload_data);
+    }
+}
+
+#ifdef HAVE_BUNDLED_SQLITE
+static void testOutboxRecovery() {
+    namespace fs = std::filesystem;
+    auto directory = fs::temp_directory_path() / ("dpi-spool-" + std::to_string(std::random_device{}()));
+    if (!fs::create_directory(directory)) {
+        CHECK(false);
+        return;
+    }
+    const auto path = (directory / "pending.db").string();
+    std::vector<std::string> frames;
+    for (int i = 0; i < 65; ++i)
+        frames.push_back("{\"delivery_id\":\"" + std::to_string(i) + "\"}");
+    {
+        TelemetryOutbox spool(path, 1);
+        CHECK(spool.waitUntilEmpty(std::chrono::milliseconds(1)));
+        CHECK(spool.append(frames));
+        CHECK(!spool.append({frames[0], std::string(1100000, 'x')}));
+        CHECK(!spool.waitUntilEmpty(std::chrono::milliseconds(1)));
+        bool locked = false;
+        try { TelemetryOutbox competing(path, 1); }
+        catch (const std::runtime_error&) { locked = true; }
+        CHECK(locked);
+    }
+    {
+        TelemetryOutbox spool(path, 1);
+        std::int64_t id = 0;
+        std::vector<std::string> rows;
+        CHECK(spool.oldest(id, rows));
+        CHECK(rows == std::vector<std::string>(frames.begin(), frames.begin()+64));
+        CHECK(!spool.acknowledge(0));
+        CHECK(spool.acknowledge(id));
+        CHECK(!spool.acknowledge(id));
+        rows.clear();
+        CHECK(spool.oldest(id, rows) && rows == std::vector<std::string>{frames.back()});
+        auto waiter = std::async(std::launch::async, [&] {
+            return spool.waitUntilEmpty(std::chrono::seconds(2));
+        });
+        CHECK(spool.acknowledge(id));
+        CHECK(waiter.get());
+        rows.clear();
+        CHECK(!spool.oldest(id, rows));
+    }
+    fs::remove(path);
+    fs::remove(directory);
+}
+#endif
+
+static void testTransferAndVPNBoundaries() {
+    for (int terminal : {-1, 0, 3, 4}) {
+        int calls = 0;
+        const bool ok = transferExact(5, [&](size_t offset, size_t remaining) {
+            CHECK(offset == (calls ? 2u : 0u));
+            CHECK(remaining == 5 - offset);
+            return calls++ ? terminal : 2;
+        });
+        CHECK(ok == (terminal == 3));
+        CHECK(calls == 2);
+    }
+    VPNDetector vpn;
+    for (auto bad : {"", "/0", "1.2.3.4", "1.2.3.4/", "1.2.3.4/999", "1.2.3.4/-1",
+                     "1.2.3.4/33", "1..2.3/8", "1.2.3.4.5/8", "256.0.0.0/8",
+                     "1.2.a.4/8", "1.2.3./8", "1.2.3/8"})
+        CHECK(!vpn.addCIDR(bad));
+    CHECK(vpn.getRangeCount() == 0);
+    CHECK(vpn.addCIDR("192.0.2.128/25", "upper"));
+    std::string label;
+    CHECK(!vpn.matchesVPNRange(0x7f0200c0));
+    CHECK(vpn.matchesVPNRange(0x800200c0, &label) && label == "upper (192.0.2.128/25)");
+    CHECK(vpn.matchesVPNRange(0xff0200c0));
+    VPNDetector::Config cfg;
+    cfg.action = VPNAction::BLOCK;
+    vpn.setConfig(cfg);
+    CHECK(vpn.getRangeCount() == 0 && vpn.getConfig().block_vpn && vpn.isBlock());
+    CHECK(vpn.addCIDR("0.0.0.0/0") && vpn.matchesVPNRange(0xffffffff));
+    for (auto action : {"BLOCK", "True", "1", "drop"})
+        CHECK(stringToVPNAction(action) == VPNAction::BLOCK);
+    CHECK(stringToVPNAction("unknown") == VPNAction::FLAG_ONLY);
+}
+
+#if defined(DPI_TEST_STARTUP) && defined(HAVE_BUNDLED_SQLITE)
+static void testStartupRollback() {
+    namespace fs = std::filesystem;
+    const auto dir = fs::temp_directory_path() / ("dpi-start-" + std::to_string(std::random_device{}()));
+    if (!fs::create_directory(dir)) { CHECK(false); return; }
+    const auto path = (dir / "startup.db").string();
+    auto env = [](const char* name, const std::string& value) {
+#ifdef _WIN32
+        CHECK(_putenv_s(name, value.c_str()) == 0);
+#else
+        CHECK(setenv(name, value.c_str(), 1) == 0);
+#endif
+    };
+    env("DPI_IPC_OUTBOX", path);
+    env("DPI_IPC_KEY", "isolated-test-key");
+    env("DPI_IPC_OUTBOX_RECEIPTS", "2");
+    for (auto limit : {"0", "4097", "12345", "1x"}) {
+        env("DPI_IPC_OUTBOX_MIB", limit);
+        try { IPCEmitter emitter; CHECK(false); }
+        catch (const std::runtime_error& e) {
+            CHECK(std::string(e.what()).find("OUTBOX_MIB") != std::string::npos);
+        }
+    }
+    env("DPI_IPC_OUTBOX_MIB", "1");
+    IPCEmitter::beforeSenderStart = [] { throw std::bad_alloc(); };
+    try { IPCEmitter emitter; CHECK(false); }
+    catch (const std::bad_alloc&) {}
+    IPCEmitter::beforeSenderStart = nullptr;
+    {
+        IPCEmitter emitter;
+        for (const std::string& invalid : std::vector<std::string>{"", " \t", "[]", std::string(60001, 'x')})
+            CHECK(!emitter.offerRawJson(invalid));
+    }
+    auto execute = [&](const char* sql) {
+        sqlite3* db = nullptr;
+        CHECK(sqlite3_open(path.c_str(), &db) == SQLITE_OK);
+        CHECK(sqlite3_exec(db, sql, nullptr, nullptr, nullptr) == SQLITE_OK);
+        CHECK(sqlite3_close(db) == SQLITE_OK);
+    };
+    execute("CREATE TRIGGER fail BEFORE INSERT ON retired BEGIN SELECT RAISE(ROLLBACK,'full'); END");
+    std::vector<std::string> expected = {R"({"delivery_id":"A"})", R"({"delivery_id":"B"})", R"({"delivery_id":"C"})"};
+    for (bool failing : {true, false}) {
+        if (!failing) execute("DROP TRIGGER fail");
+        TelemetryOutbox spool(path, 1);
+        if (failing) CHECK(spool.append(expected));
+        std::int64_t id = 0;
+        std::vector<std::string> rows;
+        CHECK(spool.oldest(id, rows) && rows == expected);
+        CHECK(spool.acknowledge(id) == !failing);
+        CHECK(spool.waitUntilEmpty(std::chrono::milliseconds(0)) == !failing);
+    }
+    execute("CREATE TABLE verify(v TEXT NOT NULL CHECK(v='BC')); INSERT INTO verify SELECT group_concat(delivery_id,'') FROM (SELECT delivery_id FROM retired ORDER BY seq)");
+    fs::remove(path);
+    fs::remove(dir);
+}
+#endif
+
 int main() {
+    testTransferAndVPNBoundaries();
+    testParserBoundaries();
+#ifdef HAVE_BUNDLED_SQLITE
+    testOutboxRecovery();
+#ifdef DPI_TEST_STARTUP
+    testStartupRollback();
+#endif
+#endif
+    testRuleRoundTrip();
+    testFlowLifecycle();
     testQueueShutdown();
     std::cout << "========================================\n";
     std::cout << "Running Track B Unit & Integration Tests\n";
@@ -552,6 +826,6 @@ int main() {
         std::cerr << "\n" << g_failures << " TRACK B TEST(S) FAILED\n";
         return 1;
     }
-    std::cout << "\nALL TRACK B UNIT TESTS PASSED SUCCESSFULLY! (10/10)\n";
+    std::cout << "\nALL TRACK B UNIT TESTS PASSED SUCCESSFULLY!\n";
     return 0;
 }

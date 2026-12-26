@@ -65,6 +65,7 @@ struct ParsedPacket {
     
     // IP layer (if present)
     bool has_ip = false;
+    bool is_continuation_fragment = false;
     uint8_t ip_version;
     std::string src_ip;
     std::string dest_ip;

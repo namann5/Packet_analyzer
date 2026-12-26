@@ -663,6 +663,9 @@ function updateThroughputChart(bps) {
   emptyEl.style.display = "none";
   svgEl.style.display = "block";
 
+  svgEl.setAttribute("aria-label",
+    `Throughput over 30 seconds. Current ${fmtBps(val)}. Peak ${fmtBps(Math.max(...tpValues))}.`);
+
   // Sane damped Y-axis scaling so bursts don't cause erratic vertical jumps
   const windowPeak = Math.max(...tpValues, 100);
   smoothedMaxBps = Math.max(windowPeak * 1.15, smoothedMaxBps * 0.88, 1000);
@@ -1157,6 +1160,14 @@ function updateStatsUI(d) {
   document.getElementById("tb-buf").textContent = buf;
   document.getElementById("tb-dropped").textContent = blocked;
 
+  const warning = document.getElementById("telemetry-warning");
+  if (warning) {
+    warning.hidden = !(d.telemetry_rejected > 0);
+    if (!warning.hidden) {
+      const message = `Telemetry incomplete: ${d.telemetry_rejected} rejected`;
+      if (warning.textContent !== message) warning.textContent = message;
+    }
+  }
   const idlePill = document.getElementById("tb-idle-pill");
   if (idlePill) {
     idlePill.textContent = curr === 0 ? "Awaiting traffic" : `${pps} pps live`;
