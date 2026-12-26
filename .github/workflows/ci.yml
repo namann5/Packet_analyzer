@@ -155,22 +155,31 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: pip install meson ninja gcovr -r dashboard/requirements.txt
+      - run: pip install meson ninja gcovr psutil -r dashboard/requirements.txt
       - run: meson setup build --buildtype=debug -Dsqlite=true -Db_coverage=true
       - run: meson compile -C build
-      - run: meson test -C build --num-processes 1 --print-errorlogs
+      - run: python -m scripts.qa_runner meson test -C build --num-processes 1 --print-errorlogs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: test-timings-${{ matrix.os }}
+          path: |
+            runner.jsonl
+            build/meson-logs/testlog.txt
       - run: build/packet_analyzer test_dpi.pcap
       - run: python -m scripts.qa_rule_failures build
       - run: python -m scripts.qa_detector_boundaries build/dpi_engine${{ runner.os == 'Windows' && '.exe' || '' }}
       - run: python -m scripts.qa_lost_receipt build/qa_ipc_sender${{ runner.os == 'Windows' && '.exe' || '' }}
       - run: python -m scripts.qa_outbox_recovery build/qa_ipc_sender${{ runner.os == 'Windows' && '.exe' || '' }}
       - run: gcovr --root . --filter 'src/' --filter 'include/' --exclude 'src/test_track_b\.cpp' --json-summary native-coverage.json --json native-details.json build
+      - run: python -m scripts.qa_branch_inventory native-details.json missed.json
       - uses: actions/upload-artifact@v4
         with:
           name: native-coverage-${{ matrix.os }}
           path: |
             native-coverage.json
             native-details.json
+            missed.json
       - run: python -m scripts.qa_coverage_gate native-coverage.json
 
   # Track A: live capture requires libpcap - build separately on Linux.

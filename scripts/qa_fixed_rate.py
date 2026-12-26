@@ -1,4 +1,5 @@
 """Fixed-rate, authenticated HTTP clients with one WebSocket each, split across processes."""
+import argparse
 import asyncio
 import json
 from contextlib import redirect_stdout
@@ -100,7 +101,7 @@ def trial(directory, repetition, shards=4):
                 for key, values in zip(("http", "lag", "scheduled", "app"), zip(*samples)):
                     for percentile in (50, 95, 99):
                         metrics[f"{key}_p{percentile}_ms"] = pct(values, percentile/100)
-                print(json.dumps(dict(rep=repetition, clients=count, offered_rps=count,
+                print(json.dumps(dict(rep=repetition, shards=shards, clients=count, offered_rps=count,
                                       requests=len(samples), errors=sum(not r[-1] for r in samples),
                                       **metrics)), flush=True)
     finally:
@@ -113,6 +114,10 @@ def trial(directory, repetition, shards=4):
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--shards", nargs="+", type=int, choices=(1, 4), default=[4])
+    args = parser.parse_args()
     for repetition in range(1, 6):
-        with tempfile.TemporaryDirectory() as temp:
-            trial(temp, repetition)
+        for shards in args.shards[::1 if repetition % 2 else -1]:
+            with tempfile.TemporaryDirectory() as temp:
+                trial(temp, repetition, shards)

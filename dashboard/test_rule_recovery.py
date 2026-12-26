@@ -34,7 +34,16 @@ def test_concurrent_manual_rule_and_approval(store):
     assert db.get_rule_suggestions() == []
 
 
-def test_writer_lock_and_retry(store):
+def test_writer_lock_and_retry(store, monkeypatch):
+    connect = db.get_db_connection
+
+    def immediate_connection():
+        conn = connect()
+        conn.execute("PRAGMA busy_timeout = 0")
+        return conn
+
+    # The owning thread cannot release its lock until the attempted write returns.
+    monkeypatch.setattr(db, "get_db_connection", immediate_connection)
     with closing(sqlite3.connect(store)) as locker:
         locker.execute("BEGIN IMMEDIATE")
         with pytest.raises(sqlite3.OperationalError, match="locked"):

@@ -17,6 +17,7 @@ async def verify(sender, directory):
     database = directory / "fixture.sqlite"
     lost = []
     connections = []
+    corrupted = []
     handlers = set()
 
     def persisted():
@@ -35,6 +36,10 @@ async def verify(sender, directory):
             if not lost and len(data) == 65:
                 lost.extend(persisted())
                 writer.transport.abort()
+                return
+            if not corrupted and len(data) == 65:
+                corrupted.append(data)
+                original(bytes([data[0] ^ 1]) + data[1:])
                 return
             original(data)
 
@@ -74,7 +79,7 @@ async def verify(sender, directory):
                 rows = persisted()
                 assert [r["fixture_id"] for r in lost] == [601]
                 assert [r["fixture_id"] for r in rows] == [601, 602]
-                assert len(connections) >= 2 and acknowledged == rows
+                assert len(corrupted) == 1 and len(connections) >= 3 and acknowledged == rows
                 assert lost[0]["delivery_id"] == rows[0]["delivery_id"]
                 with closing(sqlite3.connect(database)) as db:
                     assert db.execute("SELECT count(*) FROM telemetry_receipts").fetchone() == (2,)

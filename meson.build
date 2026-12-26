@@ -173,6 +173,7 @@ if get_option('tests')
       'src/types.cpp',
       'src/packet_parser.cpp',
     ) + sqlite_sources,
+    cpp_args: ['-DDPI_TEST_STARTUP'],
     dependencies: [thread_dep] + extra_deps + win_deps,
     include_directories: [include_directories('include')] + sqlite_include_dirs,
   )
@@ -233,7 +234,8 @@ if get_option('tests')
         'dashboard_tests',
         py_inst,
         args: [
-          '-m', 'pytest',
+          '-m', 'pytest', '--durations=20', '-vv',
+          '--basetemp', meson.current_build_dir() / 'dashboard-pytest',
           meson.current_source_dir() / 'dashboard',
         ],
         workdir: meson.current_source_dir(),

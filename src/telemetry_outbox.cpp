@@ -69,19 +69,18 @@ bool TelemetryOutbox::acknowledge(std::int64_t id) {
     Statement remove;
     // Retain only a bounded diagnostic history. Pending frames are never age-evicted.
     if (retained_) {
-        const auto prune = "DELETE FROM retired WHERE seq NOT IN (SELECT seq FROM retired ORDER BY seq DESC LIMIT " +
-                           std::to_string(retained_-1) + ")";
-        if (sqlite3_exec(db_, prune.c_str(), nullptr, nullptr, nullptr) == SQLITE_OK) {
-            Statement archive;
-            if (sqlite3_prepare_v2(db_, "INSERT INTO retired(delivery_id) SELECT json_extract(frame,'$.delivery_id') FROM pending WHERE id<=? ORDER BY id ASC", -1, &archive.value, nullptr) == SQLITE_OK) {
-                sqlite3_bind_int64(archive.value, 1, id);
-                sqlite3_step(archive.value);
-            }
+        Statement archive, trim;
+        // Fail closed. SQLite may roll back the entire transaction on a full disk.
+        // Never issue a standalone DELETE following a failed archive operation.
+        if (sqlite3_prepare_v2(db_, "INSERT INTO retired(delivery_id) SELECT json_extract(frame,'$.delivery_id') FROM pending WHERE id<=? ORDER BY id ASC", -1, &archive.value, nullptr) != SQLITE_OK ||
+            sqlite3_bind_int64(archive.value, 1, id) != SQLITE_OK ||
+            sqlite3_step(archive.value) != SQLITE_DONE ||
+            sqlite3_prepare_v2(db_, "DELETE FROM retired WHERE seq NOT IN (SELECT seq FROM retired ORDER BY seq DESC LIMIT ?)", -1, &trim.value, nullptr) != SQLITE_OK ||
+            sqlite3_bind_int(trim.value, 1, static_cast<int>(retained_)) != SQLITE_OK ||
+            sqlite3_step(trim.value) != SQLITE_DONE) {
+            sqlite3_exec(db_, "ROLLBACK", nullptr, nullptr, nullptr);
+            return false;
         }
-    }
-    if (retained_) {
-        const auto trim = "DELETE FROM retired WHERE seq NOT IN (SELECT seq FROM retired ORDER BY seq DESC LIMIT " + std::to_string(retained_) + ")";
-        sqlite3_exec(db_, trim.c_str(), nullptr, nullptr, nullptr);
     }
     const bool removed = sqlite3_prepare_v2(db_, "DELETE FROM pending WHERE id<=?", -1, &remove.value, nullptr) == SQLITE_OK
         && sqlite3_bind_int64(remove.value, 1, id) == SQLITE_OK && sqlite3_step(remove.value) == SQLITE_DONE

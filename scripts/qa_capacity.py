@@ -19,9 +19,9 @@ from scripts.qa_integrated_soak import port
 from scripts.qa_dashboard_workload import pct
 
 
-def disk_bytes(directory):
+def disk_bytes(directory, pattern="outbox.sqlite*"):
     total = 0
-    for path in directory.glob("outbox.sqlite*"):
+    for path in directory.glob(pattern):
         try:
             total += path.stat().st_size
         except FileNotFoundError:
@@ -77,7 +77,9 @@ async def stage(binary, directory, rate, seconds):
                         latency.append(1000*(time.perf_counter()-before))
                         samples.append(dict(elapsed=time.perf_counter()-start, offered=offered, staged=staged,
                             durable=int(durable), rejected=int(rejected), acknowledged=int(ack), depth=int(depth),
-                            disk=disk_bytes(directory),
+                            disk=disk_bytes(directory), database=disk_bytes(directory, "db.sqlite*"),
+                            journal=disk_bytes(directory, "*-journal"), api_ms=latency[-1],
+                            backlog=offered-int(ack)-int(rejected),
                             cpu=[p.cpu_percent() for p in processes], rss=[p.memory_info().rss for p in processes]))
                 end = time.perf_counter()
                 sender.stdin.close()
@@ -121,7 +123,7 @@ async def stage(binary, directory, rate, seconds):
                 assert conn.execute("SELECT COUNT(DISTINCT json_extract(details_json,'$.fixture_id')) FROM security_events").fetchone()[0] == stored
             print(json.dumps(dict(rate=rate, offered=offered, staged=staged, accepted=accepted,
                 rejected=rejected, staging_rejected=queue_rejected, storage_rejected=storage_rejected,
-                ack_at_exit=completed, saved_excluding_marker=stored-int(bool(initial_pending)),
+                ack_at_exit=completed, acknowledged_after_drain=accepted, saved_excluding_marker=stored-int(bool(initial_pending)),
                 peak_depth=peak, offer_seconds=end-start, recovery_seconds=recovery,
                 api_p95_ms=pct(latency,.95), samples=samples)), flush=True)
         finally:

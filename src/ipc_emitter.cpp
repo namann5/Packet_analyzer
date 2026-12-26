@@ -1,4 +1,5 @@
 #include "ipc_emitter.h"
+#include "ipc_transfer.h"
 #include "platform.h"
 #include <iostream>
 #include <sstream>
@@ -81,28 +82,16 @@ static std::string signFrame(const std::string& key, const std::string& message)
 }
 
 #ifdef _WIN32
-std::atomic<int> IPCEmitter::wsa_init_count_{0};
-
 void IPCEmitter::initWSA() {
-    if (wsa_init_count_++ == 0) {
-        WSADATA wsa;
-        WSAStartup(MAKEWORD(2, 2), &wsa);
-    }
-}
-
-void IPCEmitter::cleanupWSA() {
-    if (--wsa_init_count_ == 0) {
-        WSACleanup();
-    }
+    WSADATA wsa;
+    if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0)
+        throw std::runtime_error("Cannot initialize Winsock");
 }
 #endif
 
 IPCEmitter::IPCEmitter() : auth_key_(PortableNet::getEnv("DPI_IPC_KEY")),
     producer_id_(engineNonce().substr(0, 32)),
     queue_(PortableNet::getEnv("DPI_IPC_OUTBOX").empty() ? 10000 : 16384) {
-#ifdef _WIN32
-    initWSA();
-#endif
     const auto path = PortableNet::getEnv("DPI_IPC_OUTBOX");
     if (!path.empty()) {
         if (auth_key_.empty()) throw std::runtime_error("A telemetry outbox requires authenticated IPC");
@@ -113,9 +102,23 @@ IPCEmitter::IPCEmitter() : auth_key_(PortableNet::getEnv("DPI_IPC_KEY")),
             throw std::runtime_error("DPI_IPC_OUTBOX_MIB must be 1..4096");
         outbox_ = std::make_unique<TelemetryOutbox>(path, static_cast<unsigned>(std::stoul(limit)));
     }
-    running_ = true;
-    if (outbox_) spool_writer_ = std::thread(&IPCEmitter::persistOffers, this);
-    sender_thread_ = std::thread(&IPCEmitter::senderLoop, this);
+#ifdef _WIN32
+    initWSA();
+#endif
+    try {
+        if (outbox_) spool_writer_ = std::thread(&IPCEmitter::persistOffers, this);
+#ifdef DPI_TEST_STARTUP
+        if (beforeSenderStart) beforeSenderStart();
+#endif
+        sender_thread_ = std::thread(&IPCEmitter::senderLoop, this);
+    } catch (...) {
+        queue_.shutdown();
+        if (spool_writer_.joinable()) spool_writer_.join();
+#ifdef _WIN32
+        WSACleanup();
+#endif
+        throw;
+    }
 }
 
 IPCEmitter::~IPCEmitter() {
@@ -139,7 +142,7 @@ IPCEmitter::~IPCEmitter() {
               << " incomplete_at_exit="
               << (outbox_ ? "see-outbox" : std::to_string(accepted_.load() - written_.load())) << '\n';
 #ifdef _WIN32
-    cleanupWSA();
+    WSACleanup();
 #endif
 }
 
@@ -323,45 +326,23 @@ bool IPCEmitter::internalSend(const std::string& line, bool batch) {
     }
     const std::string& frame = auth_key_.empty() ? line : signed_frame;
 
-    size_t total_sent = 0;
-    while (total_sent < frame.size() && running_) {
-        int bytes_sent = ::send(
-            static_cast<
-#ifdef _WIN32
-                SOCKET
-#else
-                int
-#endif
-            >(sock_),
-            frame.c_str() + total_sent,
-            static_cast<int>(frame.size() - total_sent),
-            MSG_NOSIGNAL
-        );
-
-        if (bytes_sent <= 0) {
-            connected_ = false;
-            return false;
-        }
-        total_sent += static_cast<size_t>(bytes_sent);
+    if (!transferExact(frame.size(), [&](size_t offset, size_t remaining) -> int {
+            if (!running_) return -1;
+            return static_cast<int>(::send(sock_, frame.data() + offset,
+                                           static_cast<int>(remaining), MSG_NOSIGNAL));
+        })) {
+        connected_ = false;
+        return false;
     }
-
-    if (total_sent != frame.size()) return false;
     if (auth_key_.empty()) return true;
     const auto proof = signFrame(auth_key_, (batch ? "batch-receipt-v1:" : "receipt-v1:") + signed_frame.substr(0, 64));
     if (proof.size() != 64) return false;
     std::string ack(65, '\0');
-    size_t received = 0;
-    while (received < ack.size() && running_) {
-        const auto count = ::recv(
-#ifdef _WIN32
-            static_cast<SOCKET>(sock_),
-#else
-            sock_,
-#endif
-            &ack[received], static_cast<int>(ack.size() - received), 0);
-        if (count <= 0) return false;
-        received += static_cast<size_t>(count);
-    }
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    if (!transferExact(ack.size(), [&](size_t offset, size_t remaining) -> int {
+            if (!running_ || std::chrono::steady_clock::now() >= deadline) return -1;
+            return static_cast<int>(::recv(sock_, &ack[offset], static_cast<int>(remaining), 0));
+        })) return false;
     return ack == proof + "\n";
 }
 

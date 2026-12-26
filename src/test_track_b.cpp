@@ -16,6 +16,11 @@
 #include "rule_manager.h"
 #include "connection_tracker.h"
 #include "telemetry_outbox.h"
+#include "ipc_transfer.h"
+#include "ipc_emitter.h"
+#ifdef HAVE_BUNDLED_SQLITE
+#include <sqlite3.h>
+#endif
 
 using namespace DPI;
 
@@ -701,10 +706,103 @@ static void testOutboxRecovery() {
 }
 #endif
 
+static void testTransferAndVPNBoundaries() {
+    for (int terminal : {-1, 0, 3, 4}) {
+        int calls = 0;
+        const bool ok = transferExact(5, [&](size_t offset, size_t remaining) {
+            CHECK(offset == (calls ? 2u : 0u));
+            CHECK(remaining == 5 - offset);
+            return calls++ ? terminal : 2;
+        });
+        CHECK(ok == (terminal == 3));
+        CHECK(calls == 2);
+    }
+    VPNDetector vpn;
+    for (auto bad : {"", "/0", "1.2.3.4", "1.2.3.4/", "1.2.3.4/999", "1.2.3.4/-1",
+                     "1.2.3.4/33", "1..2.3/8", "1.2.3.4.5/8", "256.0.0.0/8",
+                     "1.2.a.4/8", "1.2.3./8", "1.2.3/8"})
+        CHECK(!vpn.addCIDR(bad));
+    CHECK(vpn.getRangeCount() == 0);
+    CHECK(vpn.addCIDR("192.0.2.128/25", "upper"));
+    std::string label;
+    CHECK(!vpn.matchesVPNRange(0x7f0200c0));
+    CHECK(vpn.matchesVPNRange(0x800200c0, &label) && label == "upper (192.0.2.128/25)");
+    CHECK(vpn.matchesVPNRange(0xff0200c0));
+    VPNDetector::Config cfg;
+    cfg.action = VPNAction::BLOCK;
+    vpn.setConfig(cfg);
+    CHECK(vpn.getRangeCount() == 0 && vpn.getConfig().block_vpn && vpn.isBlock());
+    CHECK(vpn.addCIDR("0.0.0.0/0") && vpn.matchesVPNRange(0xffffffff));
+    for (auto action : {"BLOCK", "True", "1", "drop"})
+        CHECK(stringToVPNAction(action) == VPNAction::BLOCK);
+    CHECK(stringToVPNAction("unknown") == VPNAction::FLAG_ONLY);
+}
+
+#if defined(DPI_TEST_STARTUP) && defined(HAVE_BUNDLED_SQLITE)
+static void testStartupRollback() {
+    namespace fs = std::filesystem;
+    const auto dir = fs::temp_directory_path() / ("dpi-start-" + std::to_string(std::random_device{}()));
+    if (!fs::create_directory(dir)) { CHECK(false); return; }
+    const auto path = (dir / "startup.db").string();
+    auto env = [](const char* name, const std::string& value) {
+#ifdef _WIN32
+        CHECK(_putenv_s(name, value.c_str()) == 0);
+#else
+        CHECK(setenv(name, value.c_str(), 1) == 0);
+#endif
+    };
+    env("DPI_IPC_OUTBOX", path);
+    env("DPI_IPC_KEY", "isolated-test-key");
+    env("DPI_IPC_OUTBOX_RECEIPTS", "2");
+    for (auto limit : {"0", "4097", "12345", "1x"}) {
+        env("DPI_IPC_OUTBOX_MIB", limit);
+        try { IPCEmitter emitter; CHECK(false); }
+        catch (const std::runtime_error& e) {
+            CHECK(std::string(e.what()).find("OUTBOX_MIB") != std::string::npos);
+        }
+    }
+    env("DPI_IPC_OUTBOX_MIB", "1");
+    IPCEmitter::beforeSenderStart = [] { throw std::bad_alloc(); };
+    try { IPCEmitter emitter; CHECK(false); }
+    catch (const std::bad_alloc&) {}
+    IPCEmitter::beforeSenderStart = nullptr;
+    {
+        IPCEmitter emitter;
+        for (const std::string& invalid : std::vector<std::string>{"", " \t", "[]", std::string(60001, 'x')})
+            CHECK(!emitter.offerRawJson(invalid));
+    }
+    auto execute = [&](const char* sql) {
+        sqlite3* db = nullptr;
+        CHECK(sqlite3_open(path.c_str(), &db) == SQLITE_OK);
+        CHECK(sqlite3_exec(db, sql, nullptr, nullptr, nullptr) == SQLITE_OK);
+        CHECK(sqlite3_close(db) == SQLITE_OK);
+    };
+    execute("CREATE TRIGGER fail BEFORE INSERT ON retired BEGIN SELECT RAISE(ROLLBACK,'full'); END");
+    std::vector<std::string> expected = {R"({"delivery_id":"A"})", R"({"delivery_id":"B"})", R"({"delivery_id":"C"})"};
+    for (bool failing : {true, false}) {
+        if (!failing) execute("DROP TRIGGER fail");
+        TelemetryOutbox spool(path, 1);
+        if (failing) CHECK(spool.append(expected));
+        std::int64_t id = 0;
+        std::vector<std::string> rows;
+        CHECK(spool.oldest(id, rows) && rows == expected);
+        CHECK(spool.acknowledge(id) == !failing);
+        CHECK(spool.waitUntilEmpty(std::chrono::milliseconds(0)) == !failing);
+    }
+    execute("CREATE TABLE verify(v TEXT NOT NULL CHECK(v='BC')); INSERT INTO verify SELECT group_concat(delivery_id,'') FROM (SELECT delivery_id FROM retired ORDER BY seq)");
+    fs::remove(path);
+    fs::remove(dir);
+}
+#endif
+
 int main() {
+    testTransferAndVPNBoundaries();
     testParserBoundaries();
 #ifdef HAVE_BUNDLED_SQLITE
     testOutboxRecovery();
+#ifdef DPI_TEST_STARTUP
+    testStartupRollback();
+#endif
 #endif
     testRuleRoundTrip();
     testFlowLifecycle();

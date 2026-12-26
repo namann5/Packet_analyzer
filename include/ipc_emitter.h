@@ -15,6 +15,9 @@ namespace DPI {
 
 class IPCEmitter {
 public:
+#ifdef DPI_TEST_STARTUP
+    inline static thread_local void (*beforeSenderStart)() = nullptr;
+#endif
     IPCEmitter();
     ~IPCEmitter();
 
@@ -87,9 +90,7 @@ private:
 
 #ifdef _WIN32
     uintptr_t sock_{~0ULL}; // INVALID_SOCKET
-    static std::atomic<int> wsa_init_count_;
     static void initWSA();
-    static void cleanupWSA();
 #else
     int sock_{-1};
 #endif
