@@ -42,6 +42,9 @@ bool PacketParser::parse(const RawPacket& raw, ParsedPacket& parsed) {
             return false;
         }
         
+        // A continuation starts inside the original datagram, without a transport header.
+        if (parsed.is_continuation_fragment) return true;
+
         // Parse transport layer based on protocol
         if (parsed.protocol == Protocol::TCP) {
             if (!parseTCP(data, len, parsed, offset)) {
@@ -114,6 +117,7 @@ bool PacketParser::parseIPv4(const uint8_t* data, size_t len,
     }
     
     // Parse fields
+    parsed.is_continuation_fragment = (ntohs(readUnaligned<uint16_t>(ip_data + 6)) & 0x1fff) != 0;
     parsed.ttl = ip_data[8];
     parsed.protocol = ip_data[9];
     

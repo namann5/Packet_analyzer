@@ -12,7 +12,7 @@ import generate_malicious_pcap as pcap
 from scripts.qa_labelled_replay import measure
 
 
-def run(engine, root):
+def run(engine, root, workers=1):
     random.seed(1121)
     capture=root/"boundaries.pcap"
     writer=pcap.PCAPWriter(capture)
@@ -53,7 +53,7 @@ def run(engine, root):
         src6,dst6)+segment,"ipv6")
     add(b"short","malformed")
     writer.close()
-    result=subprocess.run([engine,capture,root/"output.pcap","--verbose","--fps","1","--lbs","1",
+    result=subprocess.run([engine,capture,root/"output.pcap","--verbose","--fps",str(workers),"--lbs","1",
                            "--port-scan-thresh","3","--block-vpn"],capture_output=True,timeout=30,check=True)
     rows=sorted((l.split("\t") for l in result.stderr.decode().splitlines() if l.startswith("DECISION\t")),
                 key=lambda r:int(r[1]))
@@ -61,11 +61,17 @@ def run(engine, root):
     labelled=[(r,l) for r,l in zip(rows,labels) if l in ("ordinary","anomaly","vpn-signature")]
     cases={l:dict(flow=r[2],app=r[3],reason=r[7],status=r[-1]) for r,l in zip(rows,labels)
            if l in ("fragment-start","fragment-continuation","malformed","ipv6")}
-    print(json.dumps(dict(records=len(rows),vpn_signature=measure([l=="vpn-signature" for _,l in labelled],
+    continuation = cases["fragment-continuation"]
+    assert continuation["flow"] == "-" and continuation["status"] == "rejected", continuation
+    assert continuation["reason"] == "fragment_requires_reassembly", continuation
+    assert cases["fragment-start"]["status"] == "forwarded"
+    import hashlib
+    digest = hashlib.sha256(json.dumps(rows).encode()).hexdigest()
+    print(json.dumps(dict(workers=workers, decision_digest=digest, records=len(rows),vpn_signature=measure([l=="vpn-signature" for _,l in labelled],
           [r[7]=="VPN" for r,_ in labelled]),anomaly=measure([l=="anomaly" for _,l in labelled],
           [r[4]=="anomaly" for r,_ in labelled]),capabilities=cases)))
 
 
 if __name__=="__main__":
     with tempfile.TemporaryDirectory() as tmp:
-        run(Path(sys.argv[1]).resolve(),Path(tmp))
+        run(Path(sys.argv[1]).resolve(), Path(tmp), int(sys.argv[2]) if len(sys.argv) > 2 else 1)

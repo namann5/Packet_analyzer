@@ -1,6 +1,8 @@
 #include "rules_store.h"
 
 #include <cstdlib>
+#include <filesystem>
+#include <charconv>
 #include <iomanip>
 #include <iostream>
 #include <string>
@@ -9,6 +11,12 @@
 namespace {
 
 constexpr const char* kDefaultStore = "rules.json";
+
+bool parseRuleId(const std::string& input, int64_t& id) {
+    const auto end = input.data() + input.size();
+    const auto parsed = std::from_chars(input.data(), end, id);
+    return parsed.ec == std::errc{} && parsed.ptr == end && id > 0;
+}
 
 void printUsage(const char* program) {
     std::cout <<
@@ -88,16 +96,13 @@ int main(int argc, char* argv[]) {
     DPI::RulesStore store;
     std::string error;
 
-    // Most commands operate on an existing store; add-rule also loads it.
-    if (!store.load(store_path, error)) {
-        if (command != "add-rule") {
-            // Missing store is only an error for read/delete commands.
-            if (command != "export" && command != "clear" && command != "del-rule" &&
-                command != "enable" && command != "disable") {
-                std::cerr << "[dpi_cli] " << error << "\n";
-                return 1;
-            }
-        }
+    // A corrupt existing store must never be mistaken for an empty one.
+    std::error_code ec;
+    const bool exists = std::filesystem::exists(store_path, ec);
+    const bool creating = !exists && !ec && (command == "add-rule" || command == "import" || command == "clear");
+    if (!creating && !store.load(store_path, error)) {
+        std::cerr << "[dpi_cli] " << error << "\n";
+        return 1;
     }
 
     int rc = 0;
@@ -129,12 +134,19 @@ int main(int argc, char* argv[]) {
             std::cerr << "del-rule requires an id\n";
             return 1;
         }
-        int64_t id = std::atoll(argv[2]);
+        int64_t id = 0;
+        if (!parseRuleId(argv[2], id)) {
+            std::cerr << "Invalid rule id\n";
+            return 1;
+        }
         if (!store.deleteRule(id)) {
             std::cerr << "Rule id " << id << " not found\n";
             return 1;
         }
-        store.save(store_path, error);
+        if (!store.save(store_path, error)) {
+            std::cerr << "[dpi_cli] " << error << "\n";
+            return 1;
+        }
         std::cout << "Deleted rule id=" << id << "\n";
     } else if (command == "list-rules") {
         std::string filter = getArg(argc, argv, 2, "--type");
@@ -144,12 +156,19 @@ int main(int argc, char* argv[]) {
             std::cerr << command << " requires an id\n";
             return 1;
         }
-        int64_t id = std::atoll(argv[2]);
+        int64_t id = 0;
+        if (!parseRuleId(argv[2], id)) {
+            std::cerr << "Invalid rule id\n";
+            return 1;
+        }
         if (!store.setEnabled(id, command == "enable")) {
             std::cerr << "Rule id " << id << " not found\n";
             return 1;
         }
-        store.save(store_path, error);
+        if (!store.save(store_path, error)) {
+            std::cerr << "[dpi_cli] " << error << "\n";
+            return 1;
+        }
         std::cout << command << "d rule id=" << id << "\n";
     } else if (command == "import") {
         if (argc < 3) {
@@ -164,7 +183,10 @@ int main(int argc, char* argv[]) {
         // Replace current store contents with imported rules.
         store.clear();
         for (const auto& r : src.rules()) {
-            store.addRule(r.type, r.value, r.enabled, r.note, error);
+            if (store.addRule(r.type, r.value, r.enabled, r.note, error) < 0) {
+                std::cerr << "[dpi_cli] " << error << "\n";
+                return 1;
+            }
         }
         if (!store.save(store_path, error)) {
             std::cerr << "[dpi_cli] " << error << "\n";
@@ -182,7 +204,10 @@ int main(int argc, char* argv[]) {
         }
     } else if (command == "clear") {
         store.clear();
-        store.save(store_path, error);
+        if (!store.save(store_path, error)) {
+            std::cerr << "[dpi_cli] " << error << "\n";
+            return 1;
+        }
         std::cout << "Cleared all rules in " << store_path << "\n";
     } else {
         std::cerr << "Unknown command: " << command << "\n";

@@ -1,0 +1,35 @@
+{"route": "/api/stats", "samples": 40, "metric": "total_ms", "p50": 2.25, "p95": 3.483, "p99": 4.151}
+{"route": "/api/stats", "samples": 40, "metric": "asgi_to_headers_ms", "p50": 0.26450000041222665, "p95": 0.3851000001304783, "p99": 0.45759999920846894}
+{"route": "/api/stats", "samples": 40, "metric": "outside_ms", "p50": 1.9389000006882706, "p95": 3.2323000000758912, "p99": 3.8000000003177554}
+{"route": "/api/events", "samples": 40, "metric": "total_ms", "p50": 4.252, "p95": 16.397, "p99": 17.785}
+{"route": "/api/events", "samples": 40, "metric": "asgi_to_headers_ms", "p50": 2.2292000003290013, "p95": 13.264400000480236, "p99": 14.525200000207406}
+{"route": "/api/events", "samples": 40, "metric": "outside_ms", "p50": 2.065599999542348, "p95": 3.4595999995197637, "p99": 3.878399999444431}
+{"clients": 10, "websockets": 10, "spike": false, "requests": 80, "errors": 0, "rps": 8.926004704115986, "p50": 4.2971000002580695, "p95": 7.073099999615806, "p99": 18.564299999525247, "cpu": 9.8, "rss_mib": 59.5703125, "loop_p99_ms": 20.8158000000185, "write_p99_ms": 20.066200000655954, "commits": 231, "db_errors": 0}
+{"route": "/api/stats", "samples": 198, "metric": "total_ms", "p50": 4.11, "p95": 6.879, "p99": 16.358}
+{"route": "/api/stats", "samples": 198, "metric": "asgi_to_headers_ms", "p50": 0.24839999969117343, "p95": 0.3921999996236991, "p99": 0.5190000001675799}
+{"route": "/api/stats", "samples": 198, "metric": "outside_ms", "p50": 3.8660000001612937, "p95": 6.498700000039301, "p99": 16.052600000111678}
+{"route": "/api/events", "samples": 198, "metric": "total_ms", "p50": 7.151, "p95": 18.265, "p99": 33.909}
+{"route": "/api/events", "samples": 198, "metric": "asgi_to_headers_ms", "p50": 2.8954999997949926, "p95": 13.726000000133354, "p99": 29.489599999578786}
+{"route": "/api/events", "samples": 198, "metric": "outside_ms", "p50": 4.011900000036112, "p95": 5.886800000115414, "p99": 7.874099999302532}
+{"clients": 50, "websockets": 50, "spike": false, "requests": 396, "errors": 0, "rps": 44.52744940720713, "p50": 6.166899999698217, "p95": 17.778399999770045, "p99": 19.863499999701162, "cpu": 20.4, "rss_mib": 68.34765625, "loop_p99_ms": 21.091799999776413, "write_p99_ms": 19.085800000539166, "commits": 236, "db_errors": 0}
+{"route": "/api/stats", "samples": 402, "metric": "total_ms", "p50": 5.9750000000000005, "p95": 10.606000000000002, "p99": 14.461}
+{"route": "/api/stats", "samples": 402, "metric": "asgi_to_headers_ms", "p50": 0.22460000036517158, "p95": 0.3592000002754503, "p99": 0.43929999992542434}
+{"route": "/api/stats", "samples": 402, "metric": "outside_ms", "p50": 5.784599999808706, "p95": 10.40320000010275, "p99": 14.248699999852688}
+{"route": "/api/events", "samples": 402, "metric": "total_ms", "p50": 9.473, "p95": 19.102999999999998, "p99": 45.254999999999995}
+{"route": "/api/events", "samples": 402, "metric": "asgi_to_headers_ms", "p50": 3.335700000206998, "p95": 13.405599999714468, "p99": 37.96940000029281}
+{"route": "/api/events", "samples": 402, "metric": "outside_ms", "p50": 5.502699999518576, "p95": 10.257000000156811, "p99": 13.46289999950497}
+{"clients": 100, "websockets": 100, "spike": false, "requests": 804, "errors": 0, "rps": 89.72888517786724, "p50": 8.402400000704802, "p95": 17.815199999859033, "p99": 32.05750000051921, "cpu": 24.2, "rss_mib": 85.53125, "loop_p99_ms": 25.885900000030233, "write_p99_ms": 28.84139999969193, "commits": 231, "db_errors": 0}
+{"route": "/api/stats", "samples": 795, "metric": "total_ms", "p50": 13.048, "p95": 29.18, "p99": 51.456}
+{"route": "/api/stats", "samples": 795, "metric": "asgi_to_headers_ms", "p50": 0.18619999991642544, "p95": 0.35709999974642415, "p99": 0.4564000000755186}
+{"route": "/api/stats", "samples": 795, "metric": "outside_ms", "p50": 12.8949000003853, "p95": 28.989200000527198, "p99": 51.107400000443036}
+{"route": "/api/events", "samples": 796, "metric": "total_ms", "p50": 21.783, "p95": 60.304, "p99": 77.021}
+{"route": "/api/events", "samples": 796, "metric": "asgi_to_headers_ms", "p50": 6.098699999711243, "p95": 35.65620000063063, "p99": 61.390599999867845}
+{"route": "/api/events", "samples": 796, "metric": "outside_ms", "p50": 13.022500000668689, "p95": 32.75550000028365, "p99": 54.823800000151735}
+{"clients": 200, "websockets": 200, "spike": false, "requests": 1591, "errors": 0, "rps": 178.74470838144626, "p50": 18.289999999979045, "p95": 50.32440000013594, "p99": 69.97109999974782, "cpu": 38.8, "rss_mib": 102.13671875, "loop_p99_ms": 23.214199999965786, "write_p99_ms": 26.325599999836413, "commits": 221, "db_errors": 0}
+{"route": "/api/stats", "samples": 2501, "metric": "total_ms", "p50": 266.83, "p95": 317.73400000000004, "p99": 381.574}
+{"route": "/api/stats", "samples": 2501, "metric": "asgi_to_headers_ms", "p50": 0.15209999946819153, "p95": 0.2625999995871098, "p99": 0.36780000027647475}
+{"route": "/api/stats", "samples": 2501, "metric": "outside_ms", "p50": 266.7148000005385, "p95": 317.5582999992927, "p99": 381.22930000008586}
+{"route": "/api/events", "samples": 2500, "metric": "total_ms", "p50": 286.157, "p95": 355.794, "p99": 396.635}
+{"route": "/api/events", "samples": 2500, "metric": "asgi_to_headers_ms", "p50": 21.422800000436837, "p95": 56.615899999997055, "p99": 85.33560000068974}
+{"route": "/api/events", "samples": 2500, "metric": "outside_ms", "p50": 264.4314000001344, "p95": 321.6815000006856, "p99": 366.0159999996219}
+{"clients": 200, "websockets": 200, "spike": true, "requests": 5001, "errors": 0, "rps": 613.8374952562847, "p50": 319.5195000007516, "p95": 392.11429999977554, "p99": 431.6547999997056, "cpu": 102.9, "rss_mib": 104.23046875, "loop_p99_ms": 26.633599999950093, "write_p99_ms": 32.89760000006936, "commits": 195, "db_errors": 0}

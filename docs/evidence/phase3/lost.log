@@ -1,0 +1,5 @@
+[ipc] C++ engine connected from ('127.0.0.1', 57406)
+[ipc] C++ engine disconnected from ('127.0.0.1', 57406).
+[ipc] C++ engine connected from ('127.0.0.1', 57407)
+[ipc] C++ engine disconnected from ('127.0.0.1', 57407).
+{"accepted": 2, "committed_before_disconnect": 1, "acknowledged": 2, "unique_stored": 2, "connections": 2, "integrity": "ok"}

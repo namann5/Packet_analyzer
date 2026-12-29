@@ -105,12 +105,13 @@ async def measure(binary, root):
     sent = [json.loads(s)["fixture_id"] for s in witness.read_text().splitlines() if s.startswith("{")]
     stored = received()
     multiplicities = Counter(stored)
-    print(json.dumps(dict(marker_received=marker_received,offered=len(offered), accepted=len(accepted), written=len(sent),
+    print(json.dumps(dict(marker_received=marker_received,offered=len(offered), accepted=len(accepted), acknowledged=len(sent),
         stored=len(stored), queue_rejections=len(offered)-len(accepted),
-        accepted_without_write=len(set(accepted)-set(sent)), written_without_storage=len(set(sent)-set(stored)),
-        unobserved_writes=len(set(stored)-set(sent)), duplicates=sum(v-1 for v in multiplicities.values()),
+        accepted_without_ack=len(set(accepted)-set(sent)), ack_without_storage=len(set(sent)-set(stored)),
+        storage_without_ack=len(set(stored)-set(sent)), duplicates=sum(v-1 for v in multiplicities.values()),
         received_order_matches_witness=stored==[v for v in sent if v in multiplicities])))
-    assert set(stored)<=set(sent)<=set(accepted) and stored[:32]==list(range(32))
+    assert accepted == sent == stored, "Enqueued, acknowledged and stored identities must match in order"
+    assert len(stored) == len(set(stored)) and stored[:32] == list(range(32))
     assert marker_received, "accepted tail marker was not persisted within 120 seconds"
 
 

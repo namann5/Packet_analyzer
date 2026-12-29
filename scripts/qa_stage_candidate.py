@@ -10,7 +10,7 @@ def stage(binaries, output):
     files = {name: root/name for name in (
         "LICENSE", "README.md", "ai_agent.py", "db/schema.sql", "data/vpn_ranges.json",
         "data/urlhaus_sample.txt", "dashboard/__init__.py", "dashboard/requirements.txt",
-        "dashboard/db_manager.py", "dashboard/server.py", "dashboard/simulate_feed.py",
+        "dashboard/pdf_report.py", "dashboard/db_manager.py", "dashboard/server.py", "dashboard/simulate_feed.py",
         "dashboard/static/index.html", "dashboard/static/app.js")}
     for name in ("dpi_engine.exe", "dpi_cli.exe"):
         files["bin/"+name] = binaries/name

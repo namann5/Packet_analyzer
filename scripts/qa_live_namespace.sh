@@ -40,7 +40,7 @@ PY
 for mode in forward block; do
     args=()
     if [[ $mode == block ]]; then args=(--block-ip 192.0.2.1); fi
-    ip netns exec "$rx" "$engine" -i rx0 --duration 5 --verbose --ipc-port 9000 -o "$evidence/$mode.pcap" "${args[@]}" >"$evidence/$mode.log" 2>&1 &
+    ip netns exec "$rx" "$engine" -i rx0 --duration 5 --verbose --ipc-port 9000 -o "$evidence/$mode.pcap" "${args[@]}" >"$evidence/$mode.log" 2>"$evidence/$mode.decisions" &
     capture_pid=$!
     # A continuously offered fixture overlaps capture startup on slower hosts.
     ip netns exec "$tx" python3 - <<'PY'
@@ -69,17 +69,18 @@ for mode in ("forward", "block"):
         pos += 16+length
         if packet[42:50] == b"QA-live-":
             matched.append(int.from_bytes(packet[50:52], "big"))
-    report = (root / (mode+".log")).read_text()
-    metric = "Forwarded" if mode=="forward" else "Dropped/Blocked"
-    assert int(re.search(re.escape(metric)+r":\s*(\d+)",report)[1])>0
-    stats = report.split("CAPTURE STATISTICS (pcap)", 1)[1]
-    captured = {key:int(re.search(r"\b"+re.escape(key)+r":\s*(\d+)",stats)[1])
+    report = (root / (mode+".log")).read_bytes()
+    metric = b"Forwarded" if mode=="forward" else b"Dropped/Blocked"
+    assert int(re.search(re.escape(metric)+rb":\s*(\d+)",report)[1])>0
+    stats = report.split(b"CAPTURE STATISTICS (pcap)", 1)[1]
+    captured = {key:int(re.search(rb"\b"+re.escape(key.encode("ascii"))+rb":\s*(\d+)",stats)[1])
                 for key in ("Received","Dropped","If-Dropped")}
     assert captured["Received"] >= len(matched)
     print(mode, "pcap counters", captured)
     assert len(matched)==len(set(matched)) and bool(matched)==(mode=="forward")
     if mode=="forward":
-        assert any("\tDNS\t" in line and line.endswith("\tforwarded") for line in report.splitlines())
+        decisions = (root / (mode+".decisions")).read_bytes().splitlines()
+        assert any(b"\tDNS\t" in line and line.endswith(b"\tforwarded") for line in decisions)
     print(mode, "output fixture datagrams", len(matched))
 with sqlite3.connect(root/"dpi.sqlite") as db:
     deadline=time.monotonic()+5

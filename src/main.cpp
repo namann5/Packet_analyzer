@@ -1,4 +1,5 @@
 #include <iostream>
+#include <charconv>
 #include <iomanip>
 #include <ctime>
 #include "pcap_reader.h"
@@ -112,7 +113,13 @@ int main(int argc, char* argv[]) {
     int max_packets = -1;  // -1 means no limit
     
     if (argc >= 3) {
-        max_packets = std::stoi(argv[2]);
+        const std::string limit(argv[2]);
+        const auto end = limit.data() + limit.size();
+        const auto result = std::from_chars(limit.data(), end, max_packets);
+        if (result.ec != std::errc{} || result.ptr != end || max_packets < 1) {
+            std::cerr << "Invalid packet limit\n";
+            return 1;
+        }
     }
     
     // Open the PCAP file

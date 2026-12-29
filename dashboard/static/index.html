@@ -1343,6 +1343,13 @@ body {
 }
 
 @media (max-width: 640px) {
+  #pkt-empty-row .empty-state-box {
+    position: sticky;
+    left: 0;
+    max-width: calc(100vw - 20px);
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
   .pipeline-strip {
     grid-template-columns: 1fr;
   }
@@ -1370,6 +1377,7 @@ body {
     <span id="hdr-capture-text">Active Capture</span>
   </div>
 
+  <span role="status" aria-live="polite" id="telemetry-warning" hidden></span>
   <div class="header-spacer"></div>
 
   <nav class="header-security-pills" aria-label="Security threat quick filters">

@@ -44,6 +44,8 @@ bool pathsCollide(const std::string& left, const std::string& right) {
     }
     namespace fs = std::filesystem;
     std::error_code ec;
+    if (fs::equivalent(left, right, ec)) return true;
+    ec.clear();
     auto normalize = [](const fs::path& path) {
         std::string value = path.lexically_normal().string();
 #ifdef _WIN32
@@ -85,6 +87,7 @@ DPIEngine::DPIEngine(const Config& config)
 
 DPIEngine::~DPIEngine() {
     stop();
+    if (ipc_emitter_) EventSink::instance().setCallback(nullptr);
     EventSink::instance().configureTelemetry(nullptr, nullptr);
 }
 
@@ -150,7 +153,7 @@ bool DPIEngine::initialize() {
         // (Anomaly frames are already emitted via configureTelemetry)
         EventSink::instance().setCallback([this](const std::string& json_str) {
             if (ipc_emitter_ && json_str.find("\"security_alert\"") != std::string::npos) {
-                ipc_emitter_->sendRawJson(json_str);
+                ipc_emitter_->offerRawJson(json_str);
             }
         });
     }
@@ -303,6 +306,10 @@ void DPIEngine::waitForCompletion() {
 bool DPIEngine::processFile(const std::string& input_file,
                             const std::string& output_file) {
 
+    if (pathsCollide(input_file, output_file)) {
+        std::cerr << "[DPIEngine] Error: output would overwrite the input PCAP\n";
+        return false;
+    }
     if (pathsCollide(config_.events_output_file, input_file) ||
         pathsCollide(config_.events_output_file, output_file)) {
         std::cerr << "[DPIEngine] Error: --events-out must not share a path with "
@@ -489,6 +496,11 @@ void DPIEngine::readerThreadLoop(CaptureSource* source) {
             continue;
         }
         
+        if (parsed.is_continuation_fragment) {
+            reject("fragment_requires_reassembly");
+            continue;
+        }
+
         // Process IP packets with TCP/UDP or IPSec (ESP/AH)
         if (!parsed.has_ip || (!parsed.has_tcp && !parsed.has_udp &&
                                parsed.protocol != PacketAnalyzer::Protocol::ESP &&

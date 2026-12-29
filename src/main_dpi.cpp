@@ -128,7 +128,8 @@ bool parseInt(const std::string& str, int& out) {
 bool optionTakesValue(const std::string& arg) {
     return arg == "--block-ip" || arg == "--block-app" || arg == "--block-domain" ||
            arg == "--ipc-host" || arg == "--ipc-port" || arg == "--rules" ||
-           arg == "--urlhaus" || arg == "--vpn-ranges" ||
+           arg == "--urlhaus" || arg == "--vpn-ranges" || arg == "--vpn-action" ||
+           arg == "--urlhaus-refresh" || arg == "--urlhaus-max-size" ||
            arg == "--port-scan-thresh" || arg == "--syn-flood-thresh" ||
            arg == "--events-out" || arg == "--pcap-buffer" || arg == "--duration" ||
            arg == "--lbs" || arg == "--fps" || arg == "-i" || arg == "--interface" ||
@@ -138,6 +139,7 @@ bool optionTakesValue(const std::string& arg) {
 bool isKnownOption(const std::string& arg) {
     return optionTakesValue(arg) || arg == "--export-stats" || arg == "--ipc" ||
            arg == "--download-urlhaus" || arg == "--block-vpn" ||
+           arg == "--flag-vpn" || arg == "--no-block-vpn" ||
            arg == "--no-block-malicious" || arg == "--verbose" ||
            arg == "--help" || arg == "-h" || arg == "-l" ||
            arg == "--list-interfaces";
@@ -211,6 +213,7 @@ int main(int argc, char* argv[]) {
     config.num_load_balancers = 2;
     config.fps_per_lb = 2;
 
+    bool vpn_explicit = false;
     std::vector<std::string> block_ips;
     std::vector<std::string> block_apps;
     std::vector<std::string> block_domains;
@@ -251,18 +254,31 @@ int main(int argc, char* argv[]) {
         } else if (arg == "--download-urlhaus") {
             config.download_urlhaus = true;
         } else if (arg == "--urlhaus-refresh" && i + 1 < argc) {
-            config.urlhaus_refresh_interval_sec = std::stoul(argv[++i]);
+            unsigned long value = 0;
+            if (!parseULong(argv[++i], value) || value > std::numeric_limits<uint32_t>::max()) {
+                std::cerr << "Invalid value for --urlhaus-refresh\n";
+                return 1;
+            }
+            config.urlhaus_refresh_interval_sec = static_cast<uint32_t>(value);
         } else if (arg == "--urlhaus-max-size" && i + 1 < argc) {
-            config.urlhaus_max_size = std::stoul(argv[++i]);
+            unsigned long value = 0;
+            if (!parseULong(argv[++i], value) || !value) {
+                std::cerr << "Invalid value for --urlhaus-max-size\n";
+                return 1;
+            }
+            config.urlhaus_max_size = value;
         } else if (arg == "--vpn-ranges" && i + 1 < argc) {
             config.vpn_ranges_file = argv[++i];
         } else if (arg == "--vpn-action" && i + 1 < argc) {
+            vpn_explicit = true;
             config.vpn_action = stringToVPNAction(argv[++i]);
             config.block_vpn = (config.vpn_action == VPNAction::BLOCK);
         } else if (arg == "--block-vpn") {
+            vpn_explicit = true;
             config.vpn_action = VPNAction::BLOCK;
             config.block_vpn = true;
         } else if (arg == "--flag-vpn" || arg == "--no-block-vpn") {
+            vpn_explicit = true;
             config.vpn_action = VPNAction::FLAG_ONLY;
             config.block_vpn = false;
         } else if (arg == "--no-block-malicious") {
@@ -332,10 +348,10 @@ int main(int argc, char* argv[]) {
 
     // Environment variable fallback if VPN action was not explicitly passed on CLI
     std::string vpn_action_env = PortableNet::getEnv("VPN_ACTION");
-    if (!vpn_action_env.empty()) {
+    if (!vpn_explicit && !vpn_action_env.empty()) {
         config.vpn_action = stringToVPNAction(vpn_action_env);
         config.block_vpn = (config.vpn_action == VPNAction::BLOCK);
-    } else {
+    } else if (!vpn_explicit) {
         std::string dash_vpn_env = PortableNet::getEnv("DASHBOARD_BLOCK_VPN");
         if (!dash_vpn_env.empty()) {
             config.vpn_action = stringToVPNAction(dash_vpn_env);

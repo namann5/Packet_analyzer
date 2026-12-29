@@ -1,5 +1,8 @@
 """Closed-loop dashboard reads with WebSockets and paced durable telemetry on an isolated database."""
 import argparse
+from collections import defaultdict
+from functools import wraps
+import threading
 import asyncio
 from contextlib import asynccontextmanager, suppress
 import json
@@ -22,6 +25,67 @@ def pct(values, fraction):
     return sorted(values)[max(0, math.ceil(len(values)*fraction)-1)] if values else None
 
 
+def profile_server(server, db):
+    """Instrument only the isolated QA server. Durations overlap and must not be summed."""
+    import fastapi.routing
+    from concurrent.futures import ThreadPoolExecutor
+
+    samples = defaultdict(list)
+    lock = threading.Lock()
+
+    def record(name, start):
+        duration = 1000*(time.perf_counter()-start)
+        with lock:
+            samples[name].append(duration)
+
+    def trace(target, attr, label):
+        original = getattr(target, attr)
+
+        @wraps(original)
+        def sync(*args, **kwargs):
+            start = time.perf_counter()
+            try:
+                return original(*args, **kwargs)
+            finally:
+                record(label, start)
+
+        @wraps(original)
+        async def asynchronous(*args, **kwargs):
+            start = time.perf_counter()
+            try:
+                return await original(*args, **kwargs)
+            finally:
+                record(label, start)
+
+        setattr(target, attr, asynchronous if asyncio.iscoroutinefunction(original) else sync)
+
+    trace(db, "get_db_connection", "connect")
+    trace(db, "get_recent_events", "events_read_including_connect")
+    trace(server, "_reader_authenticated", "reader_auth")
+    trace(server.manager, "broadcast", "websocket_fanout")
+    trace(fastapi.routing, "serialize_response", "response_validation_serialization")
+    submit = ThreadPoolExecutor.submit
+
+    def timed_submit(pool, fn, /, *args, **kwargs):
+        start = time.perf_counter()
+
+        def work():
+            record("executor_wait", start)
+            return fn(*args, **kwargs)
+        return submit(pool, work)
+
+    ThreadPoolExecutor.submit = timed_submit
+
+    def read():
+        with lock:
+            data = dict(samples)
+            samples.clear()
+        return {name: dict(count=len(times), p95_ms=pct(times, .95), p99_ms=pct(times, .99))
+                for name, times in data.items()}
+
+    return read
+
+
 def serve(tree, directory, pipe, stop):
     sys.path.insert(0,str(tree))
     import uvicorn
@@ -30,6 +94,7 @@ def serve(tree, directory, pipe, stop):
     db_manager.DB_PATH = Path(directory)/"workload.sqlite"
     server.ENGINE_PORT = 0
     marks = {"lag":[], "writes":[], "db_errors":0}
+    profile = profile_server(server, db_manager) if os.getenv("QA_PROFILE") == "1" else None
     original = server.app.router.lifespan_context
     async def ticker():
         while True:
@@ -66,6 +131,8 @@ def serve(tree, directory, pipe, stop):
     async def observe():
         result=dict(loop_p99_ms=pct(marks["lag"],.99),write_p99_ms=pct(marks["writes"],.99),
                     commits=len(marks["writes"]),db_errors=marks["db_errors"])
+        if profile:
+            result["profile"] = profile()
         marks.update(lag=[],writes=[],db_errors=0)
         return result
     launcher=uvicorn.Server(uvicorn.Config(server.app,log_level="error",access_log=False))
