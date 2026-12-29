@@ -79,6 +79,7 @@ def trial(directory, repetition, shards=4):
     server = mp.Process(target=start_server, args=(Path.cwd(), directory, tx, stop))
     server.start()
     workers = []
+    passed = True
     try:
         base = f"http://127.0.0.1:{receive(rx)}"
         pipes = []
@@ -101,8 +102,11 @@ def trial(directory, repetition, shards=4):
                 for key, values in zip(("http", "lag", "scheduled", "app"), zip(*samples)):
                     for percentile in (50, 95, 99):
                         metrics[f"{key}_p{percentile}_ms"] = pct(values, percentile/100)
+                errors = sum(not r[-1] for r in samples)
+                passed &= (errors == 0 and metrics["db_errors"] == 0 and
+                           metrics["http_p95_ms"] < 50 and metrics["http_p99_ms"] < 200)
                 print(json.dumps(dict(rep=repetition, shards=shards, clients=count, offered_rps=count,
-                                      requests=len(samples), errors=sum(not r[-1] for r in samples),
+                                      requests=len(samples), errors=errors,
                                       **metrics)), flush=True)
     finally:
         stop.set()
@@ -111,13 +115,17 @@ def trial(directory, repetition, shards=4):
             if process.is_alive():
                 process.terminate()
                 process.join()
+    return passed
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--shards", nargs="+", type=int, choices=(1, 4), default=[4])
     args = parser.parse_args()
+    passed = True
     for repetition in range(1, 6):
         for shards in args.shards[::1 if repetition % 2 else -1]:
             with tempfile.TemporaryDirectory() as temp:
-                trial(temp, repetition, shards)
+                passed &= trial(temp, repetition, shards)
+    if not passed:
+        sys.exit("One or more HTTP latency or error gates failed; see all trial records")

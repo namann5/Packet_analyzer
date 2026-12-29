@@ -845,7 +845,29 @@ static void testStartupRollback() {
 }
 #endif
 
+static void testEventEncoding() {
+    // Verify the serialized field, including recovery after an invalid sequence.
+    const std::vector<std::pair<std::string, std::string>> cases = {
+        {"\b\f\n\r\t\"\\", R"(\b\f\n\r\t\"\\)"},
+        {std::string("\0\x1f", 2), R"(\u0000\u001f)"},
+        {"\xc2\x80\xe0\xa0\x80\xf4\x8f\xbf\xbf", "\xc2\x80\xe0\xa0\x80\xf4\x8f\xbf\xbf"},
+        {"\xc0\x80", R"(\u00c0\u0080)"},
+        {"\xe0\x9f\x80", R"(\u00e0\u009f\u0080)"},
+        {"\xed\xa0\x80", R"(\u00ed\u00a0\u0080)"},
+        {"\xf0\x8f\x80\x80", R"(\u00f0\u008f\u0080\u0080)"},
+        {"\xf4\x90\x80\x80", R"(\u00f4\u0090\u0080\u0080)"},
+        {"\xf5X", R"(\u00f5X)"}, {"\xe2\x82", R"(\u00e2\u0082)"},
+        {"\xe2X\x80", R"(\u00e2X\u0080)"},
+    };
+    for (const auto& entry : cases) {
+        SecurityAlert alert{};
+        alert.detail = entry.first;
+        CHECK(alert.toJSON().find("\"detail\":\"" + entry.second + "\"}") != std::string::npos);
+    }
+}
+
 int main() {
+    testEventEncoding();
     testTransferAndVPNBoundaries();
     testParserBoundaries();
 #ifdef HAVE_BUNDLED_SQLITE

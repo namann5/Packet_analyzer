@@ -347,6 +347,12 @@ bool IPCEmitter::internalSend(const std::string& line, bool batch) {
 }
 
 void IPCEmitter::senderLoop() {
+#ifdef DPI_QA_IPC_WITNESS
+    const bool profile = PortableNet::getEnv("DPI_QA_BATCH_PROFILE") == "1";
+    using Clock = std::chrono::steady_clock;
+    Clock::duration receiptTime{}, retirementTime{};
+    uint64_t batches = 0;
+#endif
     while (running_) {
         std::string line;
         std::vector<std::string> frames;
@@ -376,7 +382,13 @@ void IPCEmitter::senderLoop() {
         line += '\n';
         // Keep the head item across reconnection. Producers continue using bounded tryPush.
         while (running_) {
+#ifdef DPI_QA_IPC_WITNESS
+            const auto start = profile ? Clock::now() : Clock::time_point{};
+#endif
             if (internalConnect() && internalSend(line, bool(outbox_))) {
+#ifdef DPI_QA_IPC_WITNESS
+                const auto receipt = profile ? Clock::now() : Clock::time_point{};
+#endif
                 if (outbox_ && !outbox_->acknowledge(row)) {
                     std::clog << "[ipc] failed to retire committed outbox event\n";
                     std::this_thread::sleep_for(std::chrono::milliseconds(100));
@@ -384,7 +396,11 @@ void IPCEmitter::senderLoop() {
                 }
                 written_ += outbox_ ? frames.size() : 1;
 #ifdef DPI_QA_IPC_WITNESS
-                if (outbox_) {
+                if (profile) {
+                    receiptTime += receipt - start;
+                    retirementTime += Clock::now() - receipt;
+                    ++batches;
+                } else if (outbox_) {
                     for (const auto& frame : frames) std::clog << frame << '\n';
                 } else std::clog << line;
 #endif
@@ -394,6 +410,13 @@ void IPCEmitter::senderLoop() {
             std::this_thread::sleep_for(std::chrono::milliseconds(100));
         }
     }
+#ifdef DPI_QA_IPC_WITNESS
+    if (profile) {
+        using Milliseconds = std::chrono::duration<double, std::milli>;
+        std::clog << "[profile] batches=" << batches << " receipt_ms=" << Milliseconds(receiptTime).count()
+                  << " retirement_ms=" << Milliseconds(retirementTime).count() << '\n';
+    }
+#endif
 }
 
 std::string IPCEmitter::prepareFrame(const std::string& json_str) {

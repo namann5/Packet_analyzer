@@ -8,6 +8,42 @@ permissions:
 jobs:
   candidate-ci:
     uses: ./.github/workflows/ci.yml
+  sustained-capacity:
+    runs-on: ubuntu-latest
+    timeout-minutes: 165
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install meson ninja psutil -r dashboard/requirements.txt
+      - run: meson setup build --buildtype=release -Dsqlite=true && meson compile -C build qa_ipc_sender
+      - run: python -u -m scripts.qa_capacity build/qa_ipc_sender --qualify-hour --rates 3000 4000 4350 --sample-directory samples > capacity.jsonl
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sustained-capacity
+          path: |
+            capacity.jsonl
+            samples/
+  matched-http:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    env:
+      QA_PROFILE: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install psutil -r dashboard/requirements.txt
+      - shell: bash
+        run: python -u -m scripts.qa_fixed_rate --shards 1 4 > matched.jsonl
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: matched-http
+          path: matched.jsonl
   endurance:
     runs-on: ubuntu-latest
     timeout-minutes: 95

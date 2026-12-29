@@ -37,7 +37,7 @@ def inventory(report):
             if n in platform:
                 tags.add("platform")
             branches = line["branches"]
-            calls = {b.get("source_block_id") for b in branches if b["throw"]}
+            calls = {b["source_block_id"] for b in branches if b["throw"] and b.get("source_block_id") is not None}
             for i, branch in enumerate(branches):
                 totals["branches"] += 1
                 if branch["count"]:
