@@ -700,6 +700,56 @@ static void testOutboxRecovery() {
         CHECK(waiter.get());
         rows.clear();
         CHECK(!spool.oldest(id, rows));
+        const std::string large(40000, 'x');
+        const size_t remaining = 65536 - std::string("{\"delivery_batch\":[]}\n").size()
+                               - large.size() - 1;
+        for (size_t excess : {0u, 1u}) {
+            std::string tail(remaining + excess, 'y');
+            CHECK(spool.append({large, tail}));
+            rows.clear();
+            CHECK(spool.oldest(id, rows));
+            CHECK(rows == (excess ? std::vector<std::string>{large}
+                                  : std::vector<std::string>{large, tail}));
+            CHECK(spool.acknowledge(id));
+            if (excess) {
+                rows.clear();
+                CHECK(spool.oldest(id, rows) && rows == std::vector<std::string>{tail});
+                CHECK(spool.acknowledge(id));
+            }
+        }
+        for (const auto& invalid : {std::string(), std::string(65536, 'z')}) {
+            CHECK(spool.append({invalid}));
+            rows.clear();
+            bool failed = false;
+            try { spool.oldest(id, rows); }
+            catch (const std::runtime_error&) { failed = true; }
+            CHECK(failed && rows.empty() && !spool.waitUntilEmpty(std::chrono::milliseconds(0)));
+            // Recover the deliberately invalid row before exercising the next case.
+            CHECK(spool.acknowledge(1));
+        }
+        // Fill the one-MiB database with readable batches. A refused retry must
+        // leave the existing head intact, and a retired head must free reusable pages.
+        const std::string payload(50000, 'p');
+        size_t admitted = 0;
+        while (admitted < 32 && spool.append({payload})) ++admitted;
+        CHECK(admitted > 0 && admitted < 32);
+        CHECK(!spool.append({payload}, std::chrono::milliseconds(2)));
+        rows.clear();
+        CHECK(spool.oldest(id, rows) && rows == std::vector<std::string>{payload});
+        auto admission = std::async(std::launch::async, [&] {
+            return spool.append({payload}, std::chrono::seconds(2));
+        });
+        CHECK(spool.acknowledge(id));
+        CHECK(admission.get());
+        size_t drained = 0;
+        rows.clear();
+        while (spool.oldest(id, rows)) {
+            CHECK(rows == std::vector<std::string>{payload});
+            if (!spool.acknowledge(id)) { CHECK(false); break; }
+            ++drained;
+            rows.clear();
+        }
+        CHECK(drained == admitted);
     }
     fs::remove(path);
     fs::remove(directory);

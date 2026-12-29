@@ -424,7 +424,8 @@ void IPCEmitter::persistOffers() {
         }
         size_t bytes = 0;
         for (const auto& line : batch) bytes += line.size();
-        if (outbox_->append(batch)) accepted_ += batch.size();
+        // Capture continues into bounded staging while the sender frees spool pages.
+        if (outbox_->append(batch, std::chrono::milliseconds(100))) accepted_ += batch.size();
         else {
             storage_rejected_ += batch.size();
             rejected_ += batch.size();

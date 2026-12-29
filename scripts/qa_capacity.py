@@ -84,7 +84,11 @@ async def stage(binary, directory, rate, seconds):
                 end = time.perf_counter()
                 sender.stdin.close()
                 assert await asyncio.wait_for(sender.wait(), 45) == 0
-            text = (directory/"witness.log").read_text()
+            # The per-event witness can be several GiB after an hour. The sender
+            # emits its counters on shutdown, after all per-event confirmations.
+            with (directory/"witness.log").open("rb") as witness:
+                witness.seek(max(0, witness.seek(0, os.SEEK_END) - 4096))
+                text = witness.read().decode("utf-8", errors="replace")
             accepted, rejected, completed = map(int, re.search(
                 r"accepted=(\d+) rejected=(\d+) completed_deliveries=(\d+)", text).groups())
             assert offered == accepted + rejected and accepted <= staged

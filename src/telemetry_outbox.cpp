@@ -32,9 +32,19 @@ TelemetryOutbox::TelemetryOutbox(const std::string& path, unsigned maxMiB) {
     throw std::runtime_error("Cannot open exclusive telemetry outbox");
 }
 TelemetryOutbox::~TelemetryOutbox() { sqlite3_close(db_); }
-bool TelemetryOutbox::append(const std::vector<std::string>& events) {
-    std::lock_guard<std::mutex> guard(mutex_);
-    if (sqlite3_exec(db_, "BEGIN IMMEDIATE", nullptr, nullptr, nullptr) != SQLITE_OK) return false;
+bool TelemetryOutbox::append(const std::vector<std::string>& events, std::chrono::milliseconds spaceBudget) {
+    std::unique_lock<std::mutex> guard(mutex_);
+    const auto deadline = std::chrono::steady_clock::now() + spaceBudget;
+    for (;;) {
+        const int status = appendTransaction(events);
+        if (status != SQLITE_FULL || std::chrono::steady_clock::now() >= deadline) return status == SQLITE_OK;
+        const auto previous = retirements_;
+        if (!changed_.wait_until(guard, deadline, [&] { return retirements_ != previous; })) return false;
+    }
+}
+int TelemetryOutbox::appendTransaction(const std::vector<std::string>& events) {
+    const int begin = sqlite3_exec(db_, "BEGIN IMMEDIATE", nullptr, nullptr, nullptr);
+    if (begin != SQLITE_OK) return begin;
     Statement insert;
     bool ok = sqlite3_prepare_v2(db_, "INSERT INTO pending(frame) VALUES(?)", -1, &insert.value, nullptr) == SQLITE_OK;
     for (const auto& event : events) {
@@ -42,23 +52,32 @@ bool TelemetryOutbox::append(const std::vector<std::string>& events) {
         ok = sqlite3_bind_text(insert.value, 1, event.data(), static_cast<int>(event.size()), SQLITE_TRANSIENT) == SQLITE_OK
             && sqlite3_step(insert.value) == SQLITE_DONE && sqlite3_reset(insert.value) == SQLITE_OK;
     }
-    if (ok && sqlite3_exec(db_, "COMMIT", nullptr, nullptr, nullptr) == SQLITE_OK) return true;
-    sqlite3_exec(db_, "ROLLBACK", nullptr, nullptr, nullptr);
-    return false;
+    if (ok && sqlite3_exec(db_, "COMMIT", nullptr, nullptr, nullptr) == SQLITE_OK) return SQLITE_OK;
+    const int failure = sqlite3_errcode(db_);
+    if (!sqlite3_get_autocommit(db_) && sqlite3_exec(db_, "ROLLBACK", nullptr, nullptr, nullptr) != SQLITE_OK)
+        return SQLITE_ERROR;
+    return failure;
 }
 bool TelemetryOutbox::oldest(std::int64_t& id, std::vector<std::string>& events) {
     std::lock_guard<std::mutex> guard(mutex_);
     Statement row;
     if (sqlite3_prepare_v2(db_, "SELECT id,frame FROM pending ORDER BY id LIMIT 64", -1, &row.value, nullptr) != SQLITE_OK)
         throw std::runtime_error("Telemetry outbox read failed");
-    size_t bytes = 32;
+    // The receiver budgets 64 KiB for JSON including its newline, plus a separate tag.
+    size_t bytes = sizeof("{\"delivery_batch\":[]}\n") - 1;
     int status;
     while ((status = sqlite3_step(row.value)) == SQLITE_ROW) {
         const int size = sqlite3_column_bytes(row.value, 1);
-        if (bytes + size + 1 > 65500 && !events.empty()) break;
-        events.emplace_back(reinterpret_cast<const char*>(sqlite3_column_text(row.value, 1)), size);
+        const size_t extra = static_cast<size_t>(size) + !events.empty();
+        if (bytes + extra > 65536) {
+            if (events.empty()) throw std::runtime_error("Oversized telemetry outbox row");
+            break;
+        }
+        const auto* frame = sqlite3_column_text(row.value, 1);
+        if (!frame || size == 0) throw std::runtime_error("Empty or unreadable telemetry outbox row");
+        events.emplace_back(reinterpret_cast<const char*>(frame), size);
         id = sqlite3_column_int64(row.value, 0);
-        bytes += size + 1;
+        bytes += extra;
     }
     if (status != SQLITE_ROW && status != SQLITE_DONE) throw std::runtime_error("Telemetry outbox read failed");
     return !events.empty();
@@ -86,6 +105,7 @@ bool TelemetryOutbox::acknowledge(std::int64_t id) {
         && sqlite3_bind_int64(remove.value, 1, id) == SQLITE_OK && sqlite3_step(remove.value) == SQLITE_DONE
         && sqlite3_changes(db_) > 0;
     if (removed && sqlite3_exec(db_, "COMMIT", nullptr, nullptr, nullptr) == SQLITE_OK) {
+        ++retirements_;
         changed_.notify_all();
         return true;
     }
@@ -103,7 +123,7 @@ bool TelemetryOutbox::waitUntilEmpty(std::chrono::milliseconds budget) {
 #else
 TelemetryOutbox::TelemetryOutbox(const std::string&, unsigned) { throw std::runtime_error("Telemetry outbox requires a SQLite build"); }
 TelemetryOutbox::~TelemetryOutbox() = default;
-bool TelemetryOutbox::append(const std::vector<std::string>&) { return false; }
+bool TelemetryOutbox::append(const std::vector<std::string>&, std::chrono::milliseconds) { return false; }
 bool TelemetryOutbox::oldest(std::int64_t&, std::vector<std::string>&) { return false; }
 bool TelemetryOutbox::acknowledge(std::int64_t) { return false; }
 bool TelemetryOutbox::waitUntilEmpty(std::chrono::milliseconds) { return false; }

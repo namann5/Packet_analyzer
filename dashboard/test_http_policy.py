@@ -56,6 +56,42 @@ def test_active_reader_revocation(tmp_path, monkeypatch):
     asyncio.run(check())
 
 
+def test_idle_websocket_closed_on_next_periodic_push(tmp_path, monkeypatch):
+    path = tmp_path / "credentials.json"
+    path.write_text(json.dumps({"reader": {"secret": "a", "expires_at": time.time()+60}}))
+    monkeypatch.setenv("DASH_CREDENTIAL_FILE", str(path))
+    monkeypatch.setenv("DASH_MODE", "production")
+    manager = server.ConnectionManager()
+    monkeypatch.setattr(server, "manager", manager)
+    monkeypatch.setattr(server, "WS_PUSH_INTERVAL", .01)
+
+    async def check():
+        closed = asyncio.Event()
+        messages = []
+
+        async def send(message):
+            messages.append(message)
+            if message["type"] == "websocket.close":
+                closed.set()
+
+        ws = WebSocket({"type": "websocket", "headers": [(b"authorization", b"Basic cmVhZGVyOmE=")]},
+                       AsyncMock(return_value={"type": "websocket.connect"}), send)
+        assert await manager.connect(ws)
+        assert await manager.send(ws, {"initial": True})
+        path.unlink()
+        broadcaster = asyncio.create_task(server.ws_broadcaster())
+        try:
+            await asyncio.wait_for(closed.wait(), 2)
+            assert [m["type"] for m in messages] == ["websocket.accept", "websocket.send", "websocket.close"]
+            assert messages[-1]["code"] == 1008
+            assert ws not in manager._clients
+        finally:
+            broadcaster.cancel()
+            await asyncio.gather(broadcaster, return_exceptions=True)
+
+    asyncio.run(check())
+
+
 def test_body_and_rate_limits_precede_mutations(monkeypatch):
     monkeypatch.setenv("DASH_MODE", "local")
     monkeypatch.setenv("DASH_HOST", "127.0.0.1")
